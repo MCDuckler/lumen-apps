@@ -1,0 +1,11 @@
+[package]
+name = "lumen-files"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+gpui = { git = "https://github.com/zed-industries/zed", package = "gpui" }
+gpui_platform = { git = "https://github.com/zed-industries/zed", package = "gpui_platform", default-features = false, features = ["wayland"] }
+freedesktop-icons = "0.4"
+dirs = "6"
