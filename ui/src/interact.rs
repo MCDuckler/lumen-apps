@@ -24,6 +24,8 @@ pub struct Ctl {
     pub bounds: Option<Bounds<Pixels>>,
     /// Extra springs a control keeps (segment lens edges...).
     pub extra: HashMap<&'static str, Spring>,
+    /// Glass group (lumen_glass_v1 v8): controls in the same non-zero group melt together.
+    pub group: u32,
 }
 
 impl Ctl {
@@ -39,6 +41,7 @@ impl Ctl {
             last: None,
             bounds: None,
             extra: HashMap::new(),
+            group: 0,
         }
     }
 

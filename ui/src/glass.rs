@@ -37,6 +37,8 @@ struct Rect {
     material: Material,
     /// v7 set_region_state: hover, press (0..1), light point (logical px from the corner).
     interact: Option<[f32; 4]>,
+    /// v8 set_region_group (0 = none).
+    group: u32,
 }
 
 struct Attached {
@@ -83,6 +85,7 @@ pub fn region_of(radius: f32, material: Material) -> AnyElement {
                 radius: radius.round() as u32,
                 material,
                 interact: None,
+                group: 0,
             };
             WINDOWS.with(|w| w.borrow_mut().entry(Window::window_handle(window).window_id()).or_default().frame.push(r));
         },
@@ -104,6 +107,7 @@ pub fn region_live(radius: f32, material: Material, key: gpui::SharedString) -> 
         |_, _, _| (),
         move |bounds: Bounds<Pixels>, _, window: &mut Window, _| {
             let f = crate::interact::step(window, &key, bounds);
+            let group = crate::interact::with(window, &key, |c| c.group);
             let grow = 2.0 * f.press;
             let r = Rect {
                 x: (f32::from(bounds.origin.x) - grow).round() as i32,
@@ -113,6 +117,7 @@ pub fn region_live(radius: f32, material: Material, key: gpui::SharedString) -> 
                 radius: (radius + grow).round() as u32,
                 material,
                 interact: Some([f.hover, f.press, f.light.0 + grow, f.light.1 + grow]),
+                group,
             };
             if !available() {
                 let a = (0.035 * f.hover + 0.07 * f.press).min(0.12);
@@ -159,13 +164,16 @@ fn flush(window: &mut Window, hidden: bool) {
             return;
         }
         a.glass.clear();
-        let v7 = a.glass.version() >= 7;
+        let (v7, v8) = (a.glass.version() >= 7, a.glass.version() >= 8);
         for r in &frame {
             a.glass.add_region(r.x, r.y, r.w.max(0), r.h.max(0), r.radius, r.material);
             if let (true, Some([h, p, lx, ly])) = (v7, r.interact) {
                 if h > 0.001 || p > 0.001 {
                     a.glass.set_region_state((h * 1000.0) as u32, (p * 1000.0).min(1000.0) as u32, lx as f64, ly as f64);
                 }
+            }
+            if v8 && r.group != 0 {
+                a.glass.set_region_group(r.group);
             }
         }
         a.sent = frame;
@@ -191,7 +199,7 @@ fn attach(window: &Window) -> Option<Attached> {
     let conn = Connection::from_backend(backend);
     let (globals, queue) = registry_queue_init::<State>(&conn).ok()?;
     let qh = queue.handle();
-    let manager: LumenGlassManagerV1 = globals.bind(&qh, VERSION..=7, ()).ok()?;
+    let manager: LumenGlassManagerV1 = globals.bind(&qh, VERSION..=8, ()).ok()?;
     let id = unsafe { ObjectId::from_ptr(WlSurface::interface(), w.surface.as_ptr().cast()) }.ok()?;
     let surface = WlSurface::from_id(&conn, id).ok()?;
     let glass = manager.get_glass(&surface, &qh, ());

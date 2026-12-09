@@ -77,7 +77,10 @@ pub fn segmented(
     let (left, right, held) = interact::with(window, &key, |c| {
         let target = match (c.pressed, c.press_at, c.drag_at, c.bounds) {
             (true, Some(p0), Some(p), Some(b)) if (f32::from(p.x - p0.x)).abs() > 3.0 => {
-                ((f32::from(p.x - b.origin.x) - SEG_PAD) / SEG_W - 0.5).clamp(-0.25, n as f32 - 0.75)
+                // Past the ends the lens follows less and less (rubber band), out of the track.
+                let raw = (f32::from(p.x - b.origin.x) - SEG_PAD) / SEG_W - 0.5;
+                let hi = n as f32 - 1.0;
+                if raw < 0.0 { -0.7 * (raw / 0.7).tanh().abs() } else if raw > hi { hi + 0.7 * ((raw - hi) / 0.7).tanh() } else { raw }
             }
             _ => selected as f32,
         };
@@ -89,6 +92,12 @@ pub fn segmented(
         let h = c.spring("held", if c.pressed { 1.0 } else { 0.0 }, if c.pressed { presets::PRESS } else { presets::RELEASE });
         (l, r, h)
     });
+    // Out past an end, the lens melts out of the track (one piece of glass with a liquid neck)
+    // instead of a lens sitting on it.
+    let out = (-left.min(right)).max(left.max(right) - (n as f32 - 1.0));
+    let group = if out > 0.12 { 1 } else { 0 };
+    interact::with(window, &key, |c| c.group = group);
+    interact::with(window, &lens_key, |c| c.group = group);
     let (gw, gh) = (8.0 * held, 4.0 * held);
     let x0 = SEG_PAD + left.min(right) * SEG_W - gw / 2.0;
     let w = (right - left).abs() * SEG_W + SEG_W + gw;
