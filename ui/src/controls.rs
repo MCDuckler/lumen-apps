@@ -156,3 +156,31 @@ pub fn placeholder(text: impl Into<gpui::SharedString>) -> AnyElement {
         .child(text.into())
         .into_any_element()
 }
+
+/// A hover tip's words, for `.tooltip(tip("…"))` on an element with an id: a small solid
+/// popover under the pointer (lines split on '\n').
+pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let text: SharedString = text.into();
+    move |_, cx| cx.new(|_| Tip(text.clone())).into()
+}
+
+struct Tip(SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(360.))
+            .px(px(8.))
+            .py(px(5.))
+            .rounded(px(7.))
+            .bg(rgba(pal().menu_solid))
+            .border_1()
+            .border_color(rgba(pal().separator))
+            .shadow_md()
+            .text_size(px(11.5))
+            .text_color(rgb(pal().text))
+            .flex()
+            .flex_col()
+            .children(self.0.split('\n').map(|l| div().child(SharedString::from(l.to_string()))).collect::<Vec<_>>())
+    }
+}
