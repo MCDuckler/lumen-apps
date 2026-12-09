@@ -37,7 +37,7 @@ pub fn themed(name: &str, size: u16) -> Option<SharedString> {
     CACHE.with(|c| {
         c.borrow_mut()
             .entry((name.to_string(), size))
-            .or_insert_with(|| lookup(name, size))
+            .or_insert_with(|| lookup(name, size).or_else(|| bundled(name)))
             .clone()
     })
 }
@@ -46,6 +46,10 @@ pub fn themed(name: &str, size: u16) -> Option<SharedString> {
 /// caller draws its placeholder (bundled symbols come with P1 of the WetOwl plan).
 #[cfg(target_os = "linux")]
 fn lookup(name: &str, size: u16) -> Option<SharedString> {
+    // LUMEN_UI_BUNDLED_ICONS=1: only the bundled symbols, as on Windows (tests)
+    if std::env::var_os("LUMEN_UI_BUNDLED_ICONS").is_some() {
+        return None;
+    }
     let theme = THEME.with(|t| t.clone());
     freedesktop_icons::lookup(name)
         .with_theme(&theme)
@@ -60,6 +64,19 @@ fn lookup(_name: &str, _size: u16) -> Option<SharedString> {
     None
 }
 
+mod table {
+    include!(concat!(env!("OUT_DIR"), "/symbols.rs"));
+}
+
+/// Where bundled symbols are served from (by [`FsAssets`]).
+const BUNDLED_PREFIX: &str = "lumen-ui-symbols/";
+
+/// A bundled symbol (Lucide, mapped to freedesktop names): the icon theme lacks it, or
+/// there is no icon theme (Windows).
+fn bundled(name: &str) -> Option<SharedString> {
+    table::BUNDLED.iter().any(|(n, _)| *n == name).then(|| SharedString::from(format!("{BUNDLED_PREFIX}{name}")))
+}
+
 pub fn themed_path(name: &str, size: u16) -> Option<PathBuf> {
     themed(name, size).map(|s| PathBuf::from(s.as_ref()))
 }
@@ -69,6 +86,9 @@ pub struct FsAssets;
 
 impl AssetSource for FsAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some(name) = path.strip_prefix(BUNDLED_PREFIX) {
+            return Ok(table::BUNDLED.iter().find(|(n, _)| *n == name).map(|(_, b)| Cow::Borrowed(*b)));
+        }
         Ok(std::fs::read(path).ok().map(Cow::Owned))
     }
 
