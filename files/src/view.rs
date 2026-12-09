@@ -59,11 +59,11 @@ impl Files {
         pane
     }
 
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let icons_on = self.mode == ViewMode::Icons;
         chrome::toolbar()
             .child(
-                capsule()
+                capsule("nav")
                     .child(
                         capsule_button("back", "go-previous", !self.back.is_empty(), false)
                             .on_click(cx.listener(|this, _, w, cx| this.on_back(&crate::Back, w, cx))),
@@ -80,7 +80,7 @@ impl Files {
             .child(div().flex_1())
             .when(self.in_trash(), |d| {
                 d.child(
-                    capsule().child(
+                    capsule("trash").child(
                         div()
                             .id("empty-trash")
                             .h(px(26.))
@@ -97,7 +97,7 @@ impl Files {
                 )
             })
             .child(match &self.search {
-                Some(s) => capsule()
+                Some(s) => capsule("search")
                     .w(px(220.))
                     .gap(px(6.))
                     // Clear of the glass bezel, which bends what lies in it.
@@ -115,24 +115,23 @@ impl Files {
                             .on_click(cx.listener(|this, _, _, cx| this.end_search(cx))),
                     )
                     .into_any_element(),
-                None => capsule()
+                None => capsule("search")
                     .child(
                         capsule_button("search", "system-search", true, false)
                             .on_click(cx.listener(|this, _, w, cx| this.on_find(&crate::Find, w, cx))),
                     )
                     .into_any_element(),
             })
-            .child(
-                capsule()
-                    .child(
-                        capsule_button("icons", "view-grid", true, icons_on)
-                            .on_click(cx.listener(|this, _, _, cx| this.set_mode(ViewMode::Icons, cx))),
-                    )
-                    .child(
-                        capsule_button("list", "view-list", true, !icons_on)
-                            .on_click(cx.listener(|this, _, _, cx| this.set_mode(ViewMode::List, cx))),
-                    ),
-            )
+            .child(lumen_ui::controls::segmented(
+                "view",
+                &["view-grid", "view-list"],
+                if icons_on { 0 } else { 1 },
+                {
+                    let l = cx.listener(|this: &mut Files, i: &usize, _, cx| this.set_mode(if *i == 0 { ViewMode::Icons } else { ViewMode::List }, cx));
+                    move |i, w: &mut Window, cx: &mut gpui::App| l(&i, w, cx)
+                },
+                window,
+            ))
     }
 
     fn tile(&self, i: usize, thumb: Option<std::path::PathBuf>, active: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -447,7 +446,7 @@ impl Render for Files {
                             )
                             .child(
                                 chrome::scroll_edge()
-                                    .child(self.toolbar(cx))
+                                    .child(self.toolbar(window, cx))
                                     .when(self.mode == ViewMode::List && !self.entries.is_empty(), |d| d.child(self.list_header(cx)))
                                     .child(chrome::scroll_edge_fade()),
                             ),

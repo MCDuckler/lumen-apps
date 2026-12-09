@@ -35,6 +35,8 @@ struct Rect {
     h: i32,
     radius: u32,
     material: Material,
+    /// v7 set_region_state: hover, press (0..1), light point (logical px from the corner).
+    interact: Option<[f32; 4]>,
 }
 
 struct Attached {
@@ -80,12 +82,47 @@ pub fn region_of(radius: f32, material: Material) -> AnyElement {
                 h: f32::from(bounds.size.height).round() as i32,
                 radius: radius.round() as u32,
                 material,
+                interact: None,
             };
             WINDOWS.with(|w| w.borrow_mut().entry(Window::window_handle(window).window_id()).or_default().frame.push(r));
         },
     )
     // Pinned to the corner: an absolute child without an inset starts after the parent's
     // padding, which shifted every capsule's glass right by its padding.
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
+}
+
+/// The glass of interactive control `key` (see [`crate::interact`]): like [`region_of`], and
+/// each frame it steps the control's springs, grows a little while pressed (2 px a side) and
+/// tells Lumen where the pointer light is. Without Lumen glass it paints a soft highlight.
+pub fn region_live(radius: f32, material: Material, key: gpui::SharedString) -> AnyElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds: Bounds<Pixels>, _, window: &mut Window, _| {
+            let f = crate::interact::step(window, &key, bounds);
+            let grow = 2.0 * f.press;
+            let r = Rect {
+                x: (f32::from(bounds.origin.x) - grow).round() as i32,
+                y: (f32::from(bounds.origin.y) - grow).round() as i32,
+                w: (f32::from(bounds.size.width) + 2.0 * grow).round() as i32,
+                h: (f32::from(bounds.size.height) + 2.0 * grow).round() as i32,
+                radius: (radius + grow).round() as u32,
+                material,
+                interact: Some([f.hover, f.press, f.light.0 + grow, f.light.1 + grow]),
+            };
+            if !available() {
+                let a = (0.035 * f.hover + 0.07 * f.press).min(0.12);
+                if a > 0.002 {
+                    window.paint_quad(gpui::fill(bounds, gpui::rgba(0xffffff00 | (a * 255.0) as u32)).corner_radii(gpui::px(radius)));
+                }
+            }
+            WINDOWS.with(|w| w.borrow_mut().entry(Window::window_handle(window).window_id()).or_default().frame.push(r));
+        },
+    )
     .absolute()
     .top_0()
     .left_0()
@@ -122,8 +159,14 @@ fn flush(window: &mut Window, hidden: bool) {
             return;
         }
         a.glass.clear();
+        let v7 = a.glass.version() >= 7;
         for r in &frame {
             a.glass.add_region(r.x, r.y, r.w.max(0), r.h.max(0), r.radius, r.material);
+            if let (true, Some([h, p, lx, ly])) = (v7, r.interact) {
+                if h > 0.001 || p > 0.001 {
+                    a.glass.set_region_state((h * 1000.0) as u32, (p * 1000.0).min(1000.0) as u32, lx as f64, ly as f64);
+                }
+            }
         }
         a.sent = frame;
         let _ = a.conn.flush();
@@ -148,7 +191,7 @@ fn attach(window: &Window) -> Option<Attached> {
     let conn = Connection::from_backend(backend);
     let (globals, queue) = registry_queue_init::<State>(&conn).ok()?;
     let qh = queue.handle();
-    let manager: LumenGlassManagerV1 = globals.bind(&qh, VERSION..=VERSION, ()).ok()?;
+    let manager: LumenGlassManagerV1 = globals.bind(&qh, VERSION..=7, ()).ok()?;
     let id = unsafe { ObjectId::from_ptr(WlSurface::interface(), w.surface.as_ptr().cast()) }.ok()?;
     let surface = WlSurface::from_id(&conn, id).ok()?;
     let glass = manager.get_glass(&surface, &qh, ());

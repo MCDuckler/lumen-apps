@@ -12,6 +12,7 @@ freedesktop-icons = "0.4"
 unicode-segmentation = "1"
 dirs = "6"
 lumen-protocols = { path = "../../lumen/crates/lumen-protocols", features = ["client"] }
+lumen-motion = { path = "../../lumen/crates/lumen-motion" }
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 raw-window-handle = "0.6"
