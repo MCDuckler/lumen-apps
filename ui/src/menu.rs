@@ -9,7 +9,8 @@ use gpui::{
     KeyBinding, Pixels, Point, SharedString, Window, WindowBackgroundAppearance, WindowBounds,
     WindowKind, WindowOptions,
 };
-use std::cell::RefCell;
+use lumen_motion::{presets, Spring};
+use std::{cell::RefCell, time::Instant};
 
 actions!(lumen_menu, [MenuUp, MenuDown, MenuConfirm, MenuDismiss]);
 
@@ -109,7 +110,17 @@ pub fn open(parent: &Window, at: Point<Pixels>, items: Vec<Item>, cx: &mut App) 
     };
     let opening = cx.open_window(options, move |window, cx| {
         cx.new(|cx| {
-            let m = Menu { items, hovered: None, focus: cx.focus_handle(), parent: parent_handle };
+            let m = Menu {
+                items,
+                hovered: None,
+                focus: cx.focus_handle(),
+                parent: parent_handle,
+                size: (w, h),
+                open: Spring { target: 1.0, ..Spring::new(0.0, presets::MORPH) },
+                hot_y: None,
+                hot_a: Spring::new(0.0, presets::FADE),
+                last: None,
+            };
             window.focus(&m.focus, cx);
             m
         })
@@ -129,9 +140,45 @@ struct Menu {
     hovered: Option<usize>,
     focus: FocusHandle,
     parent: AnyWindowHandle,
+    /// The menu's full size (logical px).
+    size: (f32, f32),
+    /// Opening: 0 -> 1 (MORPH), the panel growing out of the anchor corner.
+    open: Spring,
+    /// The hover highlight's top (it slides between rows) and opacity.
+    hot_y: Option<Spring>,
+    hot_a: Spring,
+    last: Option<Instant>,
 }
 
 impl Menu {
+    /// Top of row `i` inside the list.
+    fn row_y(&self, i: usize) -> f32 {
+        PAD + self.items[..i].iter().map(|it| if matches!(it, Item::Separator) { SEP_H } else { ROW_H }).sum::<f32>()
+    }
+
+    /// Steps the springs; true while something moves.
+    fn animate(&mut self) -> bool {
+        let now = Instant::now();
+        let dt = self.last.map_or(0.0, |l| (now - l).as_secs_f32());
+        self.last = Some(now);
+        let hot = self.hovered.filter(|&i| self.enabled(i));
+        self.hot_a.target = hot.is_some() as u8 as f32;
+        if let Some(i) = hot {
+            let y = self.row_y(i);
+            match &mut self.hot_y {
+                // The first highlight appears in place; later ones slide.
+                None => self.hot_y = Some(Spring::new(y, presets::HOVER)),
+                Some(s) => s.target = y,
+            }
+        }
+        let mut moving = false;
+        for s in [Some(&mut self.open), Some(&mut self.hot_a), self.hot_y.as_mut()].into_iter().flatten() {
+            s.step(dt);
+            moving |= !s.settled();
+        }
+        moving
+    }
+
     fn enabled(&self, i: usize) -> bool {
         matches!(self.items.get(i), Some(Item::Action { enabled: true, .. }))
     }
@@ -162,8 +209,15 @@ impl Menu {
 }
 
 impl Render for Menu {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut list = div().flex().flex_col().p(px(PAD));
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.animate() {
+            window.request_animation_frame();
+        }
+        let t = self.open.value;
+        let (w, h) = self.size;
+        // Grows from 92 % (width) and 80 % (height) at the anchor corner, overshooting a hair.
+        let (pw, ph) = (w * (0.92 + 0.08 * t), h * (0.80 + 0.20 * t));
+        let mut list = div().flex().flex_col().p(px(PAD)).opacity(t.clamp(0.0, 1.0));
         for (i, item) in self.items.iter().enumerate() {
             list = list.child(match item {
                 Item::Separator => div().h(px(SEP_H)).flex().items_center().px(px(8.)).child(div().h(px(1.)).w_full().bg(rgba(0xffffff1f))).into_any_element(),
@@ -179,7 +233,6 @@ impl Render for Menu {
                         .rounded(px(7.))
                         .text_size(px(13.))
                         .text_color(rgb(if *enabled { TEXT } else { TEXT_DISABLED }))
-                        .when(hot, |d| d.bg(rgb(ACCENT)))
                         .child(div().w(px(12.)).text_size(px(11.)).child(if *checked { "✓" } else { "" }))
                         .child(div().flex_1().child(label.clone()))
                         .when_some(shortcut.clone(), |d, k| d.child(div().text_color(rgba(if hot { 0xffffffcc } else { 0xf5f5f766 })).child(k)))
@@ -194,6 +247,30 @@ impl Render for Menu {
                 }
             });
         }
+        let highlight = self.hot_y.as_ref().filter(|_| self.hot_a.value > 0.01).map(|y| {
+            div()
+                .absolute()
+                .left(px(PAD))
+                .top(px(y.value))
+                .w(px(w - 2. * PAD))
+                .h(px(ROW_H))
+                .rounded(px(7.))
+                .bg(rgb(ACCENT))
+                .opacity(self.hot_a.value.clamp(0.0, 1.0) * t.clamp(0.0, 1.0))
+        });
+        let panel = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w(px(pw.min(w)))
+            .h(px(ph.min(h)))
+            .overflow_hidden()
+            .rounded(px(RADIUS))
+            // A light veil over the glass; the hairline is Lumen's rim.
+            .bg(rgba(if glass::available() { 0x1c1c1e40 } else { 0x2c2c2ef5 }))
+            .child(glass::region_of(RADIUS, glass::Material::Slab))
+            .children(highlight)
+            .child(div().absolute().top_0().left_0().w(px(w)).child(list));
         div()
             .key_context("Menu")
             .track_focus(&self.focus)
@@ -214,12 +291,8 @@ impl Render for Menu {
             }))
             .relative()
             .size_full()
-            .rounded(px(RADIUS))
             .font_family(FONT)
-            // A light veil over the glass; the hairline is Lumen's rim.
-            .bg(rgba(if glass::available() { 0x1c1c1e40 } else { 0x2c2c2ef5 }))
-            .child(glass::region_of(RADIUS, glass::Material::Slab))
-            .child(list)
+            .child(panel)
             .child(glass::layer())
     }
 }
