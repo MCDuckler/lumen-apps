@@ -77,6 +77,7 @@ impl Files {
             typeahead: (String::new(), Instant::now()),
         };
         f.load(dir, select, cx);
+        f.watch_places(cx);
         f
     }
 
@@ -135,6 +136,84 @@ impl Files {
             });
         }));
         cx.notify();
+    }
+
+    /// Re-reads the sidebar places every few seconds (drives come and go).
+    fn watch_places(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            let places = cx.background_executor().spawn(async { model::places() }).await;
+            let alive = this.update(cx, |this, cx| {
+                if this.places != places {
+                    this.places = places;
+                    cx.notify();
+                }
+            });
+            if alive.is_err() {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    /// Opens a sidebar place; a drive that is not mounted is mounted first (udisksctl).
+    pub fn open_place(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(place) = self.places.get(i).cloned() else { return };
+        if let Some(path) = place.path {
+            self.go(path, cx);
+            return;
+        }
+        let Some(dev) = place.device else { return };
+        self.error = None;
+        cx.spawn(async move |this, cx| {
+            let out = cx
+                .background_executor()
+                .spawn(async move { std::process::Command::new("udisksctl").args(["mount", "-b", &dev]).output() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.places = model::places();
+                match out {
+                    // "Mounted /dev/x at /run/media/user/Label"
+                    Ok(o) if o.status.success() => {
+                        let text = String::from_utf8_lossy(&o.stdout);
+                        if let Some(at) = text.split(" at ").nth(1) {
+                            this.go(PathBuf::from(at.trim().trim_end_matches('.')), cx);
+                        }
+                    }
+                    Ok(o) => this.error = Some(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+                    Err(e) => this.error = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Unmounts a drive (udisksctl); leaves it first if the window is inside.
+    pub fn eject_place(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(place) = self.places.get(i).cloned() else { return };
+        let (Some(dev), Some(mount)) = (place.device, place.path) else { return };
+        if self.dir.starts_with(&mount) {
+            if let Some(home) = dirs::home_dir() {
+                self.go(home, cx);
+            }
+        }
+        cx.spawn(async move |this, cx| {
+            let out = cx
+                .background_executor()
+                .spawn(async move { std::process::Command::new("udisksctl").args(["unmount", "-b", &dev]).output() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(o) = &out {
+                    if !o.status.success() {
+                        this.error = Some(String::from_utf8_lossy(&o.stderr).trim().to_string());
+                    }
+                }
+                this.places = model::places();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn go(&mut self, dir: PathBuf, cx: &mut Context<Self>) {

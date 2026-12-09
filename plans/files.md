@@ -26,13 +26,13 @@ protocol v6), drawn over the app; solid fallback elsewhere.
       greyed when window inactive.
 
 ## P2 Navigation chrome
-- [ ] Content scrolls under the toolbar (Tahoe): toolbar overlays the view with a scroll-edge
+- [x] Content scrolls under the toolbar (Tahoe): toolbar overlays the view with a scroll-edge
       fade, so the glass capsules refract the files passing under them.
-- [ ] Path bar at the bottom (Finder): breadcrumb, each segment clickable; status "N items, X
+- [x] Path bar at the bottom (Finder): breadcrumb, each segment clickable; status "N items, X
       selected, Y free" from statvfs.
-- [ ] Sidebar: Favourites (XDG dirs + GTK bookmarks file shared with Nautilus), Locations
-      (Computer, mounted removable drives from /proc/mounts under /run/media and /media, with
-      eject via `udisksctl unmount`), Trash.
+- [x] Sidebar: Favourites (XDG dirs + GTK bookmarks file shared with Nautilus), Locations
+      (Computer, drives from lsblk: removable and data partitions, unmounted ones mount on click
+      via udisksctl, eject button), Trash; re-read every 3 s.
 - [ ] Toolbar: back/forward pill, title, view switch, search field (glass-free, Finder pill).
 - [ ] Go to folder: Ctrl+L opens a path field (text input), Enter goes.
 - [ ] Remember window size and last folder (~/.config/lumen/files.toml).

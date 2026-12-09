@@ -33,10 +33,25 @@ impl Files {
                 last_section = place.section;
                 pane = pane.child(chrome::sidebar_section(place.section, i == 0));
             }
-            let path = place.path.clone();
+            let current = place.path.as_ref() == Some(&self.dir);
             pane = pane.child(
-                chrome::sidebar_item(("place", i), place.icon, place.name.clone(), place.path == self.dir)
-                    .on_click(cx.listener(move |this, _, _, cx| this.go(path.clone(), cx))),
+                chrome::sidebar_item(("place", i), place.icon, place.name.clone(), current)
+                    .when(!place.path.is_some(), |d| d.text_color(rgb(TEXT_DIM)))
+                    .when(place.ejectable, |d| {
+                        d.child(div().flex_1()).child(
+                            div()
+                                .id(("eject", i))
+                                .p(px(3.))
+                                .rounded_full()
+                                .hover(|s| s.bg(rgba(HOVER)))
+                                .child(lumen_ui::controls::symbol("media-eject", 12., TEXT_DIM))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.eject_place(i, cx);
+                                })),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_place(i, cx))),
             );
         }
         pane
