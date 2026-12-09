@@ -67,6 +67,8 @@ pub struct TextInput {
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
     bare: bool,
+    /// A password: shown as dots, one a byte (so the caret's place holds).
+    secret: bool,
 }
 
 /// What a [`TextInput`] tells its owner (subscribe with `cx.subscribe`).
@@ -97,6 +99,7 @@ impl TextInput {
             last_bounds: None,
             is_selecting: false,
             bare: false,
+            secret: false,
         }
     }
 
@@ -106,8 +109,25 @@ impl TextInput {
         self
     }
 
+    /// A password field: its text shown as dots.
+    pub fn secret(mut self) -> Self {
+        self.secret = true;
+        self
+    }
+
     pub fn text(&self) -> SharedString {
         self.content.clone()
+    }
+
+    /// Replaces the text (the caret at its end), telling the owner it changed.
+    pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.content = text.into();
+        let len = self.content.len();
+        self.selected_range = len..len;
+        self.selection_reversed = false;
+        self.marked_range = None;
+        cx.emit(InputEvent::Changed);
+        cx.notify();
     }
 
     /// Selects the byte range (clamped), e.g. a file name's stem for renaming.
@@ -592,6 +612,8 @@ impl Element for TextElement {
 
         let (display_text, text_color) = if content.is_empty() {
             (input.placeholder.clone(), Hsla::from(rgb(pal().text_dim)))
+        } else if input.secret {
+            (SharedString::from("*".repeat(content.len())), style.color)
         } else {
             (content, style.color)
         };
