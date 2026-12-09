@@ -3,26 +3,31 @@
 Goal: replace Nautilus/Dolphin for daily use. Finder (macOS Tahoe) behaviour and look, glass only
 where Tahoe has it (menus, popovers, floating controls), fast on big folders.
 
-Today (1822889): one icon grid, sidebar of XDG folders, back/forward, hidden toggle, double-click
+Before (1822889): one icon grid, sidebar of XDG folders, back/forward, hidden toggle, double-click
 open. Sync listing on the UI thread, every entry built every frame, no keyboard, no file ops.
 
-## P1 Core: model, speed, views, keyboard
-- [ ] Model split: `Folder` (path, entries with metadata: size, mtime, kind, hidden, symlink),
+Shared look: lumen-ui (ui/). Toolbar capsules are real Lumen `control` glass (Lumen 7774246,
+protocol v6), drawn over the app; solid fallback elsewhere.
+
+## P1 Core (done 71a3d87): model, speed, views, keyboard
+- [x] Model split: `Folder` (path, entries with metadata: size, mtime, kind, hidden, symlink),
       `Selection` (set + anchor + cursor), `History`. Pure Rust, unit-tested.
-- [ ] Listing off the UI thread (background executor); stale results dropped by generation id.
+- [x] Listing off the UI thread (background executor); stale results dropped by generation id.
       Metadata read once per listing.
-- [ ] Sorting: name (natural, case-insensitive), date, size, kind; folders first; asc/desc.
-- [ ] Virtualized views (uniform_list): icon grid in rows of N (N from width), list view with
+- [x] Sorting: name (natural, case-insensitive), date, size, kind; folders first; asc/desc.
+- [x] Virtualized views (uniform_list): icon grid in rows of N (N from width), list view with
       columns Name / Date Modified / Size / Kind, header click sorts. Toolbar segmented
-      control switches; choice remembered per app.
-- [ ] Selection: click, Ctrl-click toggle, Shift-click range, Ctrl+A, click on empty clears.
-- [ ] Keyboard (actions + bindings): arrows (grid-aware), Enter/Ctrl+O open, Backspace and
+      control switches; choice remembered per app (~/.config/lumen/files.conf).
+- [x] Selection: click, Ctrl-click toggle, Shift-click range, Ctrl+A, click on empty clears.
+- [x] Keyboard (actions + bindings): arrows (grid-aware), Enter/Ctrl+O open, Backspace and
       Alt+Up parent, Alt+Left/Right back/forward, Ctrl+H hidden, Ctrl+1/2 views, type-to-select,
       Esc clears, Ctrl+W/Ctrl+Q close.
-- [ ] Selection highlight Finder-style: accent pill on the name, grey rounded tile behind icon;
+- [x] Selection highlight Finder-style: accent pill on the name, grey rounded tile behind icon;
       greyed when window inactive.
 
 ## P2 Navigation chrome
+- [ ] Content scrolls under the toolbar (Tahoe): toolbar overlays the view with a scroll-edge
+      fade, so the glass capsules refract the files passing under them.
 - [ ] Path bar at the bottom (Finder): breadcrumb, each segment clickable; status "N items, X
       selected, Y free" from statvfs.
 - [ ] Sidebar: Favourites (XDG dirs + GTK bookmarks file shared with Nautilus), Locations
