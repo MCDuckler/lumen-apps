@@ -96,31 +96,41 @@ impl Files {
                     ),
                 )
             })
-            .child(match &self.search {
-                Some(s) => capsule("search")
-                    .w(px(220.))
+            .child({
+                // One capsule morphing between the search button and the field: the width
+                // springs (MORPH), the field and its close button fade in once there is room.
+                let open = self.search.is_some();
+                let key: gpui::SharedString = "search".into();
+                let w = lumen_ui::interact::with(window, &key, |c| {
+                    c.spring("w", if open { 220. } else { 44. }, lumen_motion::presets::MORPH)
+                });
+                let reveal = ((w - 90.) / 110.).clamp(0., 1.);
+                let mut cap = capsule(key)
+                    .w(px(w))
                     .gap(px(6.))
+                    .overflow_hidden()
                     // Clear of the glass bezel, which bends what lies in it.
                     .pl(px(14.))
                     .pr(px(10.))
-                    .child(div().flex_none().child(symbol("system-search", 16., TEXT_DIM)))
-                    .child(div().flex_1().min_w_0().overflow_hidden().child(s.input.clone()))
-                    .child(
-                        div()
-                            .id("search-close")
-                            .flex_none()
-                            .rounded_full()
-                            .hover(|d| d.bg(rgba(HOVER)))
-                            .child(symbol("window-close", 12., TEXT_DIM))
-                            .on_click(cx.listener(|this, _, _, cx| this.end_search(cx))),
-                    )
-                    .into_any_element(),
-                None => capsule("search")
-                    .child(
-                        capsule_button("search", "system-search", true, false)
-                            .on_click(cx.listener(|this, _, w, cx| this.on_find(&crate::Find, w, cx))),
-                    )
-                    .into_any_element(),
+                    .child(div().flex_none().child(symbol("system-search", 16., if open { TEXT_DIM } else { TEXT })));
+                if let (Some(s), true) = (&self.search, reveal > 0.) {
+                    cap = cap
+                        .child(div().flex_1().min_w_0().overflow_hidden().opacity(reveal).child(s.input.clone()))
+                        .child(
+                            div()
+                                .id("search-close")
+                                .flex_none()
+                                .rounded_full()
+                                .opacity(reveal)
+                                .hover(|d| d.bg(rgba(HOVER)))
+                                .child(symbol("window-close", 12., TEXT_DIM))
+                                .on_click(cx.listener(|this, _, _, cx| this.end_search(cx))),
+                        );
+                }
+                if !open {
+                    cap = cap.cursor_pointer().on_click(cx.listener(|this, _, w, cx| this.on_find(&crate::Find, w, cx)));
+                }
+                cap
             })
             .child(lumen_ui::controls::segmented(
                 "view",

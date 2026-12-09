@@ -6,6 +6,7 @@ license = "MIT"
 
 [dependencies]
 lumen-ui = { path = "../ui" }
+lumen-motion = { path = "../../lumen/crates/lumen-motion" }
 gpui = { git = "https://github.com/zed-industries/zed", package = "gpui" }
 dirs = "6"
 notify = { version = "8", default-features = false }
