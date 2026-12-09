@@ -152,7 +152,7 @@ pub trait DragArea: InteractiveElement + Sized {
         self.on_mouse_down(MouseButton::Left, |e: &gpui::MouseDownEvent, window: &mut Window, _| {
             if e.click_count == 2 {
                 PENDING_MOVE.set(None);
-                window.titlebar_double_click();
+                window.zoom_window(); // GPUI's titlebar_double_click is a no-op on Linux
             } else {
                 PENDING_MOVE.set(Some(e.position));
             }
