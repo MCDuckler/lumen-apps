@@ -8,6 +8,7 @@ mod model;
 mod ops;
 mod selection;
 mod settings;
+mod thumbs;
 mod view;
 
 use gpui::{
@@ -17,6 +18,8 @@ use gpui::{
 use lumen_ui::input::{InputEvent, TextInput};
 use model::{Entry, Place, Sort, SortKey};
 use selection::Selection;
+use std::time::SystemTime;
+use std::collections::HashMap;
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -75,6 +78,11 @@ pub struct Files {
     pending_select: Vec<PathBuf>,
     /// Watches the open folder (inotify): changes from elsewhere reload it.
     watcher: Option<notify::RecommendedWatcher>,
+    /// Thumbnails asked for: path → (mtime it was made for, the thumbnail once known).
+    thumbs: HashMap<PathBuf, (Option<SystemTime>, Option<PathBuf>)>,
+    /// Waiting to be made, newest request last (served first: what is on screen now).
+    thumb_queue: Vec<(PathBuf, Option<SystemTime>)>,
+    thumb_workers: usize,
 }
 
 pub struct Renaming {
@@ -112,6 +120,9 @@ impl Files {
             empty_armed: false,
             pending_select: Vec::new(),
             watcher: None,
+            thumbs: HashMap::new(),
+            thumb_queue: Vec::new(),
+            thumb_workers: 0,
         };
         f.load(dir, select, cx);
         f.watch_places(cx);
@@ -134,6 +145,8 @@ impl Files {
             self.empty_armed = false;
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
             self.watch(&dir, cx);
+            self.thumb_queue.clear();
+            self.thumbs.clear();
         }
         self.loading = Some(cx.spawn(async move |this, cx| {
             let listing = cx
@@ -190,6 +203,45 @@ impl Files {
             });
         }));
         cx.notify();
+    }
+
+    /// The thumbnail of entry `i` if made; otherwise asks for it (from the visible rows, so
+    /// what is on screen comes first).
+    pub fn thumb(&mut self, i: usize, cx: &mut Context<Self>) -> Option<PathBuf> {
+        let e = self.entries.get(i)?;
+        match self.thumbs.get(&e.path) {
+            Some((m, t)) if *m == e.modified => return t.clone(),
+            _ => {}
+        }
+        if !thumbs::wanted(&e.path, e.is_dir, e.size) {
+            return None;
+        }
+        self.thumbs.insert(e.path.clone(), (e.modified, None));
+        self.thumb_queue.push((e.path.clone(), e.modified));
+        while self.thumb_workers < 2 {
+            self.thumb_workers += 1;
+            cx.spawn(async move |this, cx| {
+                loop {
+                    let Ok(Some((path, mtime))) = this.update(cx, |t, _| t.thumb_queue.pop()) else { break };
+                    let p = path.clone();
+                    let made = cx.background_executor().spawn(async move { thumbs::get(&p, mtime) }).await;
+                    let alive = this.update(cx, |t, cx| {
+                        if made.is_some() {
+                            if let Some(slot) = t.thumbs.get_mut(&path).filter(|s| s.0 == mtime) {
+                                slot.1 = made;
+                                cx.notify();
+                            }
+                        }
+                    });
+                    if alive.is_err() {
+                        return;
+                    }
+                }
+                let _ = this.update(cx, |t, _| t.thumb_workers -= 1);
+            })
+            .detach();
+        }
+        None
     }
 
     /// Watches `dir`; changes made elsewhere reload it (debounced, keeping the selection).

@@ -6,7 +6,7 @@ use crate::{
     model::{self, SortKey},
     Files, ViewMode,
 };
-use gpui::{div, prelude::*, px, rgb, rgba, uniform_list, AnyElement, Context, MouseButton, MouseDownEvent, SharedString, Window};
+use gpui::{div, img, prelude::*, ObjectFit, px, rgb, rgba, uniform_list, AnyElement, Context, MouseButton, MouseDownEvent, SharedString, Window};
 use lumen_ui::{
     chrome,
     controls::{capsule, capsule_button, icon, placeholder},
@@ -104,7 +104,7 @@ impl Files {
             )
     }
 
-    fn tile(&self, i: usize, active: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn tile(&self, i: usize, thumb: Option<std::path::PathBuf>, active: bool, cx: &mut Context<Self>) -> AnyElement {
         let e = &self.entries[i];
         let selected = self.sel.contains(i);
         div()
@@ -124,7 +124,10 @@ impl Files {
                     .justify_center()
                     .rounded(px(10.))
                     .when(selected, |d| d.bg(rgba(0xffffff1a)))
-                    .child(icon(icons::for_entry(e, 64), 60.)),
+                    .child(match thumb {
+                        Some(t) => img(t).size(px(62.)).object_fit(ObjectFit::Contain).into_any_element(),
+                        None => icon(icons::for_entry(e, 64), 60.),
+                    }),
             )
             .child(match self.rename_field(e) {
                 Some(field) => div().w(px(TILE_W - 4.)).child(field).into_any_element(),
@@ -135,10 +138,11 @@ impl Files {
                     .text_size(px(12.))
                     .text_center()
                     .line_clamp(2)
+                    .text_ellipsis()
                     .text_color(rgb(TEXT))
                     .when(selected, |d| d.bg(rgb(if active { ACCENT } else { SEL_INACTIVE })))
                     .when(e.is_link, |d| d.italic())
-                    .child(e.name.clone())
+                    .child(tile_label(&e.name))
                     .into_any_element(),
             })
             .on_click(cx.listener(move |this, ev, _, cx| {
@@ -163,7 +167,8 @@ impl Files {
                     .map(|r| {
                         let mut row = div().flex().px(px(GRID_PAD));
                         for i in r * cols..((r + 1) * cols).min(this.entries.len()) {
-                            row = row.child(this.tile(i, active, cx));
+                            let thumb = this.thumb(i, cx);
+                            row = row.child(this.tile(i, thumb, active, cx));
                         }
                         row.into_any_element()
                     })
@@ -185,7 +190,7 @@ impl Files {
             .child(list::header_cell("h-kind", "Kind", sorted(SortKey::Kind)).w(px(COL_KIND)).pl(px(16.)).on_click(cx.listener(|t, _, _, cx| t.set_sort(SortKey::Kind, cx))))
     }
 
-    fn list_row(&self, i: usize, active: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn list_row(&self, i: usize, thumb: Option<std::path::PathBuf>, active: bool, cx: &mut Context<Self>) -> AnyElement {
         let e = &self.entries[i];
         let selected = self.sel.contains(i);
         list::row(("row", i), selected, active, i % 2 == 1)
@@ -197,7 +202,10 @@ impl Files {
                     .items_center()
                     .gap(px(8.))
                     .px(px(8.))
-                    .child(icon(icons::for_entry(e, 16), 16.))
+                    .child(match thumb {
+                        Some(t) => img(t).size(px(16.)).object_fit(ObjectFit::Contain).into_any_element(),
+                        None => icon(icons::for_entry(e, 16), 16.),
+                    })
                     .child(match self.rename_field(e) {
                         Some(field) => div().flex_1().child(field).into_any_element(),
                         None => div().truncate().when(e.is_link, |d| d.italic()).child(e.name.clone()).into_any_element(),
@@ -226,7 +234,12 @@ impl Files {
                     self.entries.len(),
                     cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
                         let active = window.is_window_active();
-                        range.map(|i| this.list_row(i, active, cx)).collect()
+                        range
+                            .map(|i| {
+                                let thumb = this.thumb(i, cx);
+                                this.list_row(i, thumb, active, cx)
+                            })
+                            .collect()
                     }),
                 )
                 .track_scroll(&self.scroll)
@@ -379,4 +392,31 @@ impl Render for Files {
             )
             .child(lumen_ui::glass::layer())
     }
+}
+
+/// A tile's name as Finder sets it: two lines at most, long names shortened in the middle
+/// (keeping the extension), and break chances after `_ - .` and inside long runs, so
+/// "portal_citymap_clouds_preview.jpg" wraps instead of running past the tile.
+pub fn tile_label(name: &str) -> String {
+    const MAX: usize = 24;
+    let chars: Vec<char> = name.chars().collect();
+    let short: Vec<char> = if chars.len() > MAX {
+        let tail = 9.min(chars.len() / 2);
+        chars[..MAX - tail - 1].iter().copied().chain(['…']).chain(chars[chars.len() - tail..].iter().copied()).collect()
+    } else {
+        chars
+    };
+    let mut out = String::new();
+    let mut run = 0;
+    for c in short {
+        out.push(c);
+        run += 1;
+        if c.is_whitespace() {
+            run = 0;
+        } else if matches!(c, '_' | '-' | '.' | '…') || run >= 11 {
+            out.push('\u{200b}');
+            run = 0;
+        }
+    }
+    out
 }

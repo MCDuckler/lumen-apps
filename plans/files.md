@@ -55,8 +55,9 @@ protocol v6), drawn over the app; solid fallback elsewhere.
       (GPUI AnchoredPopup, grabbing) on Lumen slab glass, frosted from the window under it;
       items dispatch the app's actions. Put Back / Copy Path / Open in Terminal. Needed
       Lumen popup grabs (Lumen 2026-12-09).
-- [ ] Thumbnails: images from the freedesktop thumbnail cache (~/.cache/thumbnails, shared
-      with GNOME), generated in the background with the image crate when missing.
+- [x] Thumbnails: own maker (thumbs.rs) into the freedesktop cache — GNOME's factory fails
+      here even for plain JPEGs (9.5k fail entries); images in-process, rest via system
+      .thumbnailer programs run directly; visible-first, 2 workers.
 - [ ] Live updates: inotify watcher (notify crate) on the open folder, debounced reload that
       keeps selection and scroll.
 - [ ] Search: filter current folder as you type; Enter searches subfolders (background walk,

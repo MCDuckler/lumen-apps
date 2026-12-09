@@ -2781,8 +2781,11 @@ dependencies = [
  "dirs 6.0.0",
  "futures",
  "gpui",
+ "image",
  "lumen-ui",
+ "md-5",
  "notify",
+ "png",
 ]
 
 [[package]]

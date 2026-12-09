@@ -10,4 +10,7 @@ gpui = { git = "https://github.com/zed-industries/zed", package = "gpui" }
 dirs = "6"
 notify = { version = "8", default-features = false }
 futures = "0.3"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
+png = "0.18"
+md-5 = "0.11"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
