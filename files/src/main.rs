@@ -73,6 +73,8 @@ pub struct Files {
     pub empty_armed: bool,
     /// Select these once the next listing arrives (what a file operation made).
     pending_select: Vec<PathBuf>,
+    /// Watches the open folder (inotify): changes from elsewhere reload it.
+    watcher: Option<notify::RecommendedWatcher>,
 }
 
 pub struct Renaming {
@@ -109,6 +111,7 @@ impl Files {
             busy: None,
             empty_armed: false,
             pending_select: Vec::new(),
+            watcher: None,
         };
         f.load(dir, select, cx);
         f.watch_places(cx);
@@ -127,7 +130,10 @@ impl Files {
             self.dir = dir.clone();
             self.entries.clear();
             self.sel.clear();
+            self.renaming = None;
+            self.empty_armed = false;
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            self.watch(&dir, cx);
         }
         self.loading = Some(cx.spawn(async move |this, cx| {
             let listing = cx
@@ -184,6 +190,42 @@ impl Files {
             });
         }));
         cx.notify();
+    }
+
+    /// Watches `dir`; changes made elsewhere reload it (debounced, keeping the selection).
+    fn watch(&mut self, dir: &std::path::Path, cx: &mut Context<Self>) {
+        use futures::StreamExt;
+        use notify::Watcher;
+        self.watcher = None;
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
+        let Ok(mut w) = notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
+            if ev.is_ok_and(|e| !e.kind.is_access()) {
+                let _ = tx.unbounded_send(());
+            }
+        }) else {
+            return;
+        };
+        if w.watch(dir, notify::RecursiveMode::NonRecursive).is_err() {
+            return;
+        }
+        self.watcher = Some(w);
+        let watched = dir.to_path_buf();
+        cx.spawn(async move |this, cx| {
+            while rx.next().await.is_some() {
+                // Let a burst (a copy, an extraction) settle.
+                cx.background_executor().timer(Duration::from_millis(200)).await;
+                while rx.try_recv().is_ok() {}
+                let alive = this.update(cx, |this, cx| {
+                    if this.dir == watched && this.renaming.is_none() {
+                        this.reload(cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Re-reads the sidebar places every few seconds (drives come and go).
