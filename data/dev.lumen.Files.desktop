@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=Files
-GenericName=File Manager
-Comment=Browse your files (Lumen)
-Exec=lumen-files %U
-Icon=system-file-manager
+Name=Lumen Files
+GenericName=File Browser
+Comment=Browse your files
+Exec=@BIN@/lumen-files %U
+Icon=dev.lumen.Files
 Terminal=false
 Categories=Utility;Core;FileManager;
 MimeType=inode/directory;

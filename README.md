@@ -7,5 +7,4 @@ controls. The apps draw their own traffic lights; Lumen rounds the corners and d
 - `files/`: lumen-files, a Finder-style file browser.
 
 Build: `cargo build --release` (rust-toolchain.toml pins Rust 1.100, which GPUI needs).
-Install: `install -Dm755 target/release/lumen-files ~/.local/bin/lumen-files` and
-`install -Dm644 data/dev.lumen.Files.desktop ~/.local/share/applications/`.
+Install: `./install.sh` (binaries in ~/.local/bin, launcher entries with absolute paths, icons).
