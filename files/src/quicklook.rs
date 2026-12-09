@@ -5,6 +5,7 @@
 use crate::{model::Entry, thumbs};
 use std::{io::Read, path::PathBuf};
 
+#[derive(Clone)]
 pub enum Preview {
     /// Shown by GPUI straight from the file (or an x-large thumbnail).
     Image(PathBuf),
@@ -13,6 +14,7 @@ pub enum Preview {
     Info,
 }
 
+#[derive(Clone)]
 pub struct QuickLook {
     /// The entry the preview is for (follows the selection while open).
     pub path: PathBuf,

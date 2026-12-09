@@ -153,6 +153,28 @@ pub fn step(window: &mut Window, key: &SharedString, bounds: Bounds<Pixels>) -> 
     frame
 }
 
+/// A free-standing spring `key` heading for `target`, stepped to now (for things that are not
+/// glass controls: overlays, cards). Asks for frames while it moves.
+pub fn animate(window: &Window, key: &SharedString, target: f32, params: Params) -> f32 {
+    let (v, moving) = with(window, key, |c| {
+        let now = Instant::now();
+        let dt = c.last.map_or(0.0, |l| (now - l).as_secs_f32());
+        c.last = Some(now);
+        let s = c.extra.entry("v").or_insert_with(|| Spring::new(0.0, params));
+        s.target = target;
+        s.params = params;
+        s.step(dt);
+        (s.value, !s.settled())
+    });
+    if moving {
+        window.request_animation_frame();
+    } else {
+        // Idle: the next start must not count the pause as a frame.
+        with(window, key, |c| c.last = None);
+    }
+    v
+}
+
 /// Whether control `key` is held right now.
 pub fn pressed(window: &Window, key: &SharedString) -> bool {
     CTLS.with(|c| c.borrow().get(&(wid(window), key.clone())).is_some_and(|c| c.pressed))

@@ -167,7 +167,13 @@ impl Files {
                     .items_center()
                     .justify_center()
                     .rounded(px(10.))
+                    .relative()
                     .when(selected, |d| d.bg(rgba(0xffffff1a)))
+                    .child({
+                        // Where this icon is: Quick Look grows out of it.
+                        let (rects, path) = (self.tile_rects.clone(), e.path.clone());
+                        gpui::canvas(move |b, _, _| { rects.borrow_mut().insert(path, b); }, |_, _, _, _| {}).absolute().size_full()
+                    })
                     .child(match thumb {
                         Some(t) => img(t).size(px(62.)).object_fit(ObjectFit::Contain).into_any_element(),
                         None => icon(icons::for_entry(e, 64), 60.),
@@ -472,10 +478,30 @@ impl Render for Files {
 impl Files {
     /// Quick Look: a card over the dimmed window; a click outside closes it.
     fn quicklook_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let q = self.quicklook.as_ref()?;
+        // The card grows out of the tile's icon and shrinks back into it (MORPH); the preview
+        // fades in once the shape is most of the way there.
+        if let Some(q) = &self.quicklook {
+            *self.ql_last.borrow_mut() = Some(q.clone());
+        }
+        let open = self.quicklook.is_some();
+        let t = lumen_ui::interact::animate(window, &"quicklook".into(), open as u8 as f32, lumen_motion::presets::MORPH);
+        if !open && t < 0.01 {
+            self.ql_last.borrow_mut().take();
+            return None;
+        }
+        let last = self.ql_last.borrow();
+        let q = last.as_ref()?;
         let e = self.entries.iter().find(|e| e.path == q.path)?;
         let vp = window.viewport_size();
-        let (w, h) = ((f32::from(vp.width) * 0.72).min(980.), (f32::from(vp.height) * 0.8).min(780.));
+        let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
+        let (w, h) = ((vw * 0.72).min(980.), (vh * 0.8).min(780.));
+        let (x1, y1) = ((vw - w) / 2., (vh - h) / 2.);
+        let (x0, y0, w0, h0) = match self.tile_rects.borrow().get(&q.path) {
+            Some(b) => (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height)),
+            None => (vw / 2. - 36., vh / 2. - 36., 72., 72.),
+        };
+        let lerp = |a: f32, b: f32| a + (b - a) * t;
+        let reveal = ((t - 0.45) / 0.55).clamp(0., 1.);
         let meta = if e.is_dir {
             model::kind(e).to_string()
         } else {
@@ -512,11 +538,14 @@ impl Files {
         };
         let card = div()
             .id("ql-card")
-            .w(px(w))
-            .h(px(h))
+            .absolute()
+            .left(px(lerp(x0, x1)))
+            .top(px(lerp(y0, y1)))
+            .w(px(lerp(w0, w).max(1.)))
+            .h(px(lerp(h0, h).max(1.)))
             .flex()
             .flex_col()
-            .rounded(px(PANE_RADIUS))
+            .rounded(px(lerp(10., PANE_RADIUS)))
             .bg(rgb(0x2c2c2e))
             .border_1()
             .border_color(rgba(HAIRLINE))
@@ -554,7 +583,7 @@ impl Files {
                             })),
                     ),
             )
-            .child(div().flex_1().min_h_0().p(px(16.)).child(body));
+            .child(div().flex_1().min_h_0().p(px(16.)).opacity(reveal).child(body));
         Some(
             div()
                 .id("ql")
@@ -562,11 +591,8 @@ impl Files {
                 .top_0()
                 .left_0()
                 .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
                 .rounded(px(WINDOW_RADIUS))
-                .bg(rgba(0x0000007a))
+                .bg(gpui::rgba((0x7a as f32 * t.clamp(0., 1.)) as u32))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.quicklook = None;
                     cx.notify();

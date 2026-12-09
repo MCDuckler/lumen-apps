@@ -94,6 +94,10 @@ pub struct Files {
     pub win_size: (f32, f32),
     save_pending: bool,
     pub quicklook: Option<quicklook::QuickLook>,
+    /// What Quick Look showed last (it stays on screen while it closes) and where each tile's
+    /// icon was drawn (the card grows out of it).
+    pub ql_last: std::cell::RefCell<Option<quicklook::QuickLook>>,
+    pub tile_rects: std::rc::Rc<std::cell::RefCell<HashMap<std::path::PathBuf, gpui::Bounds<gpui::Pixels>>>>,
     /// `clipboard` went to the system clipboard too (so another app's copy replaces it).
     clipboard_shared: bool,
 }
@@ -156,6 +160,8 @@ impl Files {
             win_size: saved.size,
             save_pending: false,
             quicklook: None,
+            ql_last: Default::default(),
+            tile_rects: Default::default(),
             clipboard_shared: false,
         };
         f.load(dir, select, cx);
