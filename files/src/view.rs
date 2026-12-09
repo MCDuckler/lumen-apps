@@ -208,7 +208,7 @@ impl Files {
 
     fn icon_view(&self, cols: usize, cx: &mut Context<Self>) -> AnyElement {
         let rows = self.entries.len().div_ceil(cols);
-        uniform_list(
+        let list = uniform_list(
             "grid",
             rows,
             cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
@@ -227,8 +227,8 @@ impl Files {
         )
         .track_scroll(&self.scroll)
         .size_full()
-        .pt(px(TOOLBAR_H + 4.))
-        .into_any_element()
+        .pt(px(TOOLBAR_H + 4.));
+        self.smooth_scrolling(list)
     }
 
     fn list_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -301,6 +301,17 @@ impl Files {
                 .px(px(10.))
                 .pt(px(TOOLBAR_H + HEADER_H + 2.)),
             )
+            .child(lumen_ui::scroll::smooth(self.scroll.0.borrow().base_handle.clone(), "files-list"))
+            .into_any_element()
+    }
+
+    /// A scrolling list with lumen-ui's smooth scrolling over it.
+    fn smooth_scrolling(&self, list: impl IntoElement) -> AnyElement {
+        div()
+            .relative()
+            .size_full()
+            .child(list)
+            .child(lumen_ui::scroll::smooth(self.scroll.0.borrow().base_handle.clone(), "files-list"))
             .into_any_element()
     }
 

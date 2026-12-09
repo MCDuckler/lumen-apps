@@ -22,6 +22,7 @@ pub mod glass;
 pub mod icons;
 pub mod input;
 pub mod interact;
+pub mod scroll;
 pub mod list;
 pub mod menu;
 pub mod theme;
