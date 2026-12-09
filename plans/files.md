@@ -61,11 +61,11 @@ protocol v6), drawn over the app; solid fallback elsewhere.
 - [x] Thumbnails: own maker (thumbs.rs) into the freedesktop cache — GNOME's factory fails
       here even for plain JPEGs (9.5k fail entries); images in-process, rest via system
       .thumbnailer programs run directly; visible-first, 2 workers.
-- [ ] Live updates: inotify watcher (notify crate) on the open folder, debounced reload that
-      keeps selection and scroll.
-- [ ] Search: filter current folder as you type; Enter searches subfolders (background walk,
-      cancellable, results stream in).
-- [ ] Quick Look: Space shows a preview overlay (images, text head), Space/Esc closes.
+- [x] Live updates (done above, 44f94a3).
+- [x] Search (done above, b535f13; searches subfolders as you type instead of on Enter).
+- [x] Quick Look: Space shows a card over the dimmed window — images full size, text head
+      (mono), video/PDF/fonts via x-large thumbnails, else icon + facts; arrows page through;
+      Space/Esc/click outside close; control glass withdrawn meanwhile.
 
 ## P5 Polish and rollout
 - [ ] Perf check: 10 000-entry folder opens < 100 ms to first frame, scroll stays 60/120 fps.

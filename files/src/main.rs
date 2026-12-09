@@ -5,6 +5,7 @@
 
 mod icons;
 mod model;
+mod quicklook;
 mod ops;
 mod selection;
 mod settings;
@@ -91,6 +92,7 @@ pub struct Files {
     /// Window size to remember (logical px), saved shortly after it stops changing.
     pub win_size: (f32, f32),
     save_pending: bool,
+    pub quicklook: Option<quicklook::QuickLook>,
 }
 
 /// The toolbar search: results from the open folder and everything below it.
@@ -150,6 +152,7 @@ impl Files {
             live_generation: Arc::new(AtomicU64::new(0)),
             win_size: saved.size,
             save_pending: false,
+            quicklook: None,
         };
         f.load(dir, select, cx);
         f.watch_places(cx);
@@ -478,7 +481,7 @@ impl Files {
     }
 
     /// Opens what is selected: a folder is entered, files go to their default app.
-    fn open_selected(&mut self, cx: &mut Context<Self>) {
+    pub fn open_selected(&mut self, cx: &mut Context<Self>) {
         let picked: Vec<Entry> = self.selected_entries().cloned().collect();
         if let Some(d) = picked.iter().find(|e| e.is_dir) {
             let p = d.path.clone();
@@ -565,6 +568,10 @@ impl Files {
         cx.notify();
     }
     fn on_deselect(&mut self, _: &Deselect, _: &mut Window, cx: &mut Context<Self>) {
+        if self.quicklook.take().is_some() {
+            cx.notify();
+            return;
+        }
         self.sel.clear();
         cx.notify();
     }
@@ -604,6 +611,10 @@ impl Files {
         }
         let m = ev.keystroke.modifiers;
         if m.control || m.alt || m.platform {
+            return;
+        }
+        if ev.keystroke.key == "space" && !m.shift {
+            self.toggle_quicklook(cx);
             return;
         }
         let Some(ch) = ev.keystroke.key_char.as_deref().filter(|c| c.chars().all(|c| !c.is_control() && c != ' ')) else {
@@ -904,6 +915,39 @@ impl Files {
         self.empty_armed = true;
         self.notice = Some("Click “Empty Trash? Click again” to remove everything for good".into());
         cx.notify();
+    }
+}
+
+// ── Quick Look ───────────────────────────────────────────────────────────────────────────
+impl Files {
+    pub fn toggle_quicklook(&mut self, cx: &mut Context<Self>) {
+        if self.quicklook.take().is_none() {
+            self.sync_quicklook(cx);
+        }
+        cx.notify();
+    }
+
+    /// While open, the preview follows the selection (arrow keys page through the folder).
+    pub fn sync_quicklook(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = self.sel.cursor.and_then(|c| self.entries.get(c)).cloned() else {
+            self.quicklook = None;
+            return;
+        };
+        if self.quicklook.as_ref().is_some_and(|q| q.path == e.path) {
+            return;
+        }
+        self.quicklook = Some(quicklook::QuickLook { path: e.path.clone(), preview: None });
+        cx.spawn(async move |this, cx| {
+            let path = e.path.clone();
+            let preview = cx.background_executor().spawn(async move { quicklook::load(&e) }).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(q) = this.quicklook.as_mut().filter(|q| q.path == path) {
+                    q.preview = Some(preview);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 }
 

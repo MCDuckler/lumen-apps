@@ -15,7 +15,16 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const SIZE: u32 = 256;
+/// Tiles and rows: the `large` cache (256 px).
+pub const LARGE: Size = Size { px: 256, dir: "large" };
+/// Quick Look: `x-large` (512 px).
+pub const XLARGE: Size = Size { px: 512, dir: "x-large" };
+
+#[derive(Clone, Copy)]
+pub struct Size {
+    px: u32,
+    dir: &'static str,
+}
 const MAX_INPUT: u64 = 512 << 20;
 
 fn cache_root() -> PathBuf {
@@ -34,11 +43,15 @@ pub fn wanted(path: &Path, is_dir: bool, size: u64) -> bool {
 /// The thumbnail for `path` (modified at `mtime`), made if needed. Blocking: call off the UI
 /// thread. None when the file has no thumbnail (remembered in the fail cache).
 pub fn get(path: &Path, mtime: Option<SystemTime>) -> Option<PathBuf> {
+    get_sized(path, mtime, LARGE)
+}
+
+pub fn get_sized(path: &Path, mtime: Option<SystemTime>, size: Size) -> Option<PathBuf> {
     let mtime = mtime?.duration_since(UNIX_EPOCH).ok()?.as_secs();
     let uri = file_uri(path);
     let name = format!("{}.png", md5_hex(&uri));
     let root = cache_root();
-    let thumb = root.join("large").join(&name);
+    let thumb = root.join(size.dir).join(&name);
     let fail = root.join("fail").join("lumen-files").join(&name);
     if stored_mtime(&thumb) == Some(mtime) {
         return Some(thumb);
@@ -46,7 +59,7 @@ pub fn get(path: &Path, mtime: Option<SystemTime>) -> Option<PathBuf> {
     if stored_mtime(&fail) == Some(mtime) {
         return None;
     }
-    let img = make(path)?;
+    let img = make(path, size.px)?;
     match img {
         Some(img) => {
             write(&thumb, &img, &uri, mtime).ok()?;
@@ -60,7 +73,7 @@ pub fn get(path: &Path, mtime: Option<SystemTime>) -> Option<PathBuf> {
 }
 
 /// Outer None: try again later (the file vanished, a write failed); inner None: no thumbnail.
-fn make(path: &Path) -> Option<Option<image::RgbaImage>> {
+fn make(path: &Path, px: u32) -> Option<Option<image::RgbaImage>> {
     if !path.exists() {
         return None;
     }
@@ -68,20 +81,20 @@ fn make(path: &Path) -> Option<Option<image::RgbaImage>> {
     let img = if in_process(&ext) {
         image::ImageReader::open(path).ok()?.with_guessed_format().ok().and_then(|r| r.decode().ok())
     } else {
-        external(path, &ext)
+        external(path, &ext, px)
     };
     Some(img.map(|i| {
-        let i = if i.width() > SIZE || i.height() > SIZE { i.thumbnail(SIZE, SIZE) } else { i };
+        let i = if i.width() > px || i.height() > px { i.thumbnail(px, px) } else { i };
         i.to_rgba8()
     }))
 }
 
-fn in_process(ext: &str) -> bool {
+pub fn in_process(ext: &str) -> bool {
     matches!(ext, "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp")
 }
 
 /// Runs the system thumbnailer for the file's type into a temporary file.
-fn external(path: &Path, ext: &str) -> Option<image::DynamicImage> {
+fn external(path: &Path, ext: &str, px: u32) -> Option<image::DynamicImage> {
     let exec = thumbnailers().get(mime_of(ext)?)?;
     let out = std::env::temp_dir().join(format!("lumen-thumb-{}-{:?}.png", std::process::id(), std::thread::current().id()));
     let _ = std::fs::remove_file(&out);
@@ -91,7 +104,7 @@ fn external(path: &Path, ext: &str) -> Option<image::DynamicImage> {
             a.replace("%u", &file_uri(path))
                 .replace("%i", &path.to_string_lossy())
                 .replace("%o", &out.to_string_lossy())
-                .replace("%s", &SIZE.to_string())
+                .replace("%s", &px.to_string())
         })
         .collect();
     let (prog, rest) = args.split_first()?;

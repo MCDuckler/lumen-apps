@@ -95,15 +95,24 @@ pub fn region_of(radius: f32, material: Material) -> AnyElement {
 
 /// The element that sends the frame's regions: the last child of the window's root.
 pub fn layer() -> AnyElement {
-    canvas(|_, _, _| (), |_, _, window: &mut Window, _| flush(window)).absolute().size_full().into_any_element()
+    layer_hidden(false)
 }
 
-fn flush(window: &mut Window) {
+/// [`layer`] that can withdraw this frame's glass, for a modal overlay drawn over the controls
+/// (Lumen draws control glass above the app, where a dimming layer cannot reach it).
+pub fn layer_hidden(hidden: bool) -> AnyElement {
+    canvas(|_, _, _| (), move |_, _, window: &mut Window, _| flush(window, hidden)).absolute().size_full().into_any_element()
+}
+
+fn flush(window: &mut Window, hidden: bool) {
     let id = Window::window_handle(window).window_id();
     WINDOWS.with(|w| {
         let mut w = w.borrow_mut();
         let pw = w.entry(id).or_default();
-        let frame = std::mem::take(&mut pw.frame);
+        let mut frame = std::mem::take(&mut pw.frame);
+        if hidden {
+            frame.clear();
+        }
         if pw.attached.is_none() {
             pw.attached = Some(attach(window));
             AVAILABLE.with(|a| a.set(pw.attached.as_ref().is_some_and(|a| a.is_some())));

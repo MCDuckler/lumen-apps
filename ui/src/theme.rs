@@ -16,6 +16,8 @@ pub const STRIPE: u32 = 0xffffff08;
 pub const CAPSULE: u32 = 0xffffff0f;
 
 pub const FONT: &str = "Inter";
+/// Code and text previews (SF Mono's stand-in).
+pub const FONT_MONO: &str = "Adwaita Mono";
 
 /// Lumen's window corner radius (it clips there).
 pub const WINDOW_RADIUS: f32 = 26.;

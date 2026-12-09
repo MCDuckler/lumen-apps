@@ -13,6 +13,7 @@ use lumen_ui::{
     list,
     theme::*,
 };
+use crate::quicklook::Preview;
 use std::path::PathBuf;
 
 const GRID_PAD: f32 = 14.;
@@ -347,6 +348,9 @@ pub fn folder_name(p: &std::path::Path) -> String {
 impl Render for Files {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.apply_focus(window, cx);
+        if self.quicklook.is_some() {
+            self.sync_quicklook(cx);
+        }
         let content_w = f32::from(window.viewport_size().width) - INSET * 3. - SIDEBAR_W - GRID_PAD * 2.;
         self.cols = ((content_w / TILE_W).floor() as usize).max(1);
         let content = if let Some(err) = &self.error {
@@ -433,7 +437,117 @@ impl Render for Files {
                     )
                     .child(self.path_bar(cx)),
             )
-            .child(lumen_ui::glass::layer())
+            .relative()
+            .when_some(self.quicklook_overlay(window, cx), |d, o| d.child(o))
+            .child(lumen_ui::glass::layer_hidden(self.quicklook.is_some()))
+    }
+}
+
+impl Files {
+    /// Quick Look: a card over the dimmed window; a click outside closes it.
+    fn quicklook_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let q = self.quicklook.as_ref()?;
+        let e = self.entries.iter().find(|e| e.path == q.path)?;
+        let vp = window.viewport_size();
+        let (w, h) = ((f32::from(vp.width) * 0.72).min(980.), (f32::from(vp.height) * 0.8).min(780.));
+        let meta = if e.is_dir {
+            model::kind(e).to_string()
+        } else {
+            format!("{} · {}", model::kind(e), model::human_size(e.size))
+        };
+        let body: AnyElement = match &q.preview {
+            None => div().into_any_element(),
+            Some(Preview::Image(p)) => img(p.clone()).size_full().object_fit(ObjectFit::Contain).into_any_element(),
+            Some(Preview::Text(t)) => div()
+                .id("ql-text")
+                .size_full()
+                .overflow_y_scroll()
+                .rounded(px(8.))
+                .bg(rgb(0x1c1c1e))
+                .p(px(14.))
+                .font_family(FONT_MONO)
+                .text_size(px(12.))
+                .line_height(px(17.))
+                .text_color(rgb(TEXT))
+                .child(t.clone())
+                .into_any_element(),
+            Some(Preview::Info) => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .child(icon(icons::for_entry(e, 128), 128.))
+                .child(div().pt(px(8.)).text_size(px(17.)).font_weight(gpui::FontWeight::SEMIBOLD).child(e.name.clone()))
+                .child(div().text_size(px(12.)).text_color(rgb(TEXT_DIM)).child(meta.clone()))
+                .child(div().text_size(px(12.)).text_color(rgb(TEXT_DIM)).child(format!("Modified {}", model::human_date(e.modified))))
+                .into_any_element(),
+        };
+        let card = div()
+            .id("ql-card")
+            .w(px(w))
+            .h(px(h))
+            .flex()
+            .flex_col()
+            .rounded(px(PANE_RADIUS))
+            .bg(rgb(0x2c2c2e))
+            .border_1()
+            .border_color(rgba(HAIRLINE))
+            .shadow_lg()
+            .overflow_hidden()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .h(px(44.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(16.))
+                    .border_b_1()
+                    .border_color(rgba(HAIRLINE))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).child(e.name.clone()))
+                    .child(div().flex_none().text_size(px(12.)).text_color(rgb(TEXT_DIM)).child(meta))
+                    .child(
+                        div()
+                            .id("ql-open")
+                            .flex_none()
+                            .px(px(12.))
+                            .h(px(24.))
+                            .flex()
+                            .items_center()
+                            .rounded_full()
+                            .bg(rgba(CAPSULE))
+                            .hover(|d| d.bg(rgba(PRESSED)))
+                            .text_size(px(12.))
+                            .child(if e.is_dir { "Open" } else { "Open with Default App" })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.quicklook = None;
+                                this.open_selected(cx);
+                            })),
+                    ),
+            )
+            .child(div().flex_1().min_h_0().p(px(16.)).child(body));
+        Some(
+            div()
+                .id("ql")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(WINDOW_RADIUS))
+                .bg(rgba(0x0000007a))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.quicklook = None;
+                    cx.notify();
+                }))
+                .child(card)
+                .into_any_element(),
+        )
     }
 }
 
