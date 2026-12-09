@@ -7,10 +7,12 @@ use std::{borrow::Cow, cell::RefCell, collections::HashMap, path::PathBuf};
 
 thread_local! {
     static CACHE: RefCell<HashMap<(String, u16), Option<SharedString>>> = RefCell::new(HashMap::new());
+    #[cfg(target_os = "linux")]
     static THEME: String = icon_theme();
 }
 
 /// GNOME's icon theme, else GTK's settings.ini, else Adwaita.
+#[cfg(target_os = "linux")]
 fn icon_theme() -> String {
     let gsettings = std::process::Command::new("gsettings")
         .args(["get", "org.gnome.desktop.interface", "icon-theme"])
@@ -35,17 +37,27 @@ pub fn themed(name: &str, size: u16) -> Option<SharedString> {
     CACHE.with(|c| {
         c.borrow_mut()
             .entry((name.to_string(), size))
-            .or_insert_with(|| {
-                let theme = THEME.with(|t| t.clone());
-                freedesktop_icons::lookup(name)
-                    .with_theme(&theme)
-                    .with_size(size)
-                    .find()
-                    .or_else(|| freedesktop_icons::lookup(name).with_theme("Adwaita").with_size(size).find())
-                    .map(|p| SharedString::from(p.to_string_lossy().into_owned()))
-            })
+            .or_insert_with(|| lookup(name, size))
             .clone()
     })
+}
+
+/// The freedesktop theme's file (Linux). Elsewhere there is no icon theme: None, and the
+/// caller draws its placeholder (bundled symbols come with P1 of the WetOwl plan).
+#[cfg(target_os = "linux")]
+fn lookup(name: &str, size: u16) -> Option<SharedString> {
+    let theme = THEME.with(|t| t.clone());
+    freedesktop_icons::lookup(name)
+        .with_theme(&theme)
+        .with_size(size)
+        .find()
+        .or_else(|| freedesktop_icons::lookup(name).with_theme("Adwaita").with_size(size).find())
+        .map(|p| SharedString::from(p.to_string_lossy().into_owned()))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn lookup(_name: &str, _size: u16) -> Option<SharedString> {
+    None
 }
 
 pub fn themed_path(name: &str, size: u16) -> Option<PathBuf> {

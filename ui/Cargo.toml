@@ -7,7 +7,6 @@ description = "Shared look and building blocks of Lumen's apps (macOS Tahoe styl
 
 [dependencies]
 gpui = { git = "https://github.com/zed-industries/zed", rev = "9c4be0217f90527a842a388200f8ef0bd88dacdd", package = "gpui" }
-freedesktop-icons = "0.4"
 unicode-segmentation = "1"
 dirs = "6"
 lumen-motion = { git = "https://github.com/MCDuckler/lumen" }
@@ -16,6 +15,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 
 # Lumen's glass and the Wayland clipboard: Linux only (glass.rs, clipboard.rs stub them elsewhere)
 [target.'cfg(target_os = "linux")'.dependencies]
+freedesktop-icons = "0.4"
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "9c4be0217f90527a842a388200f8ef0bd88dacdd", package = "gpui_platform", default-features = false, features = ["wayland"] }
 lumen-protocols = { git = "https://github.com/MCDuckler/lumen", features = ["client"] }
 wayland-client = "0.31"
