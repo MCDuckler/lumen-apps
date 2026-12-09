@@ -6,7 +6,7 @@ use crate::{
     model::{self, SortKey},
     Files, ViewMode,
 };
-use gpui::{div, prelude::*, px, rgb, rgba, uniform_list, AnyElement, Context, SharedString, Window};
+use gpui::{div, prelude::*, px, rgb, rgba, uniform_list, AnyElement, Context, MouseButton, MouseDownEvent, SharedString, Window};
 use lumen_ui::{
     chrome,
     controls::{capsule, capsule_button, icon, placeholder},
@@ -145,6 +145,10 @@ impl Files {
                 cx.stop_propagation();
                 this.click(i, ev, cx);
             }))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                this.context_menu(Some(i), ev.position, window, cx);
+            }))
             .into_any_element()
     }
 
@@ -205,6 +209,10 @@ impl Files {
             .on_click(cx.listener(move |this, ev, _, cx| {
                 cx.stop_propagation();
                 this.click(i, ev, cx);
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                this.context_menu(Some(i), ev.position, window, cx);
             }))
             .into_any_element()
     }
@@ -325,6 +333,15 @@ impl Render for Files {
             .on_action(cx.listener(Self::on_cut))
             .on_action(cx.listener(Self::on_paste))
             .on_action(cx.listener(Self::on_duplicate))
+            .on_action(cx.listener(Self::on_copy_path))
+            .on_action(cx.listener(Self::on_open_terminal))
+            .on_action(cx.listener(Self::on_put_back))
+            .on_action(cx.listener(Self::on_empty_trash))
+            .on_any_mouse_down(|ev, _, cx| {
+                if ev.button == MouseButton::Left && lumen_ui::menu::is_open() {
+                    lumen_ui::menu::close(cx);
+                }
+            })
             .on_key_down(cx.listener(Self::on_key_down))
             .child(self.sidebar(window, cx))
             .child(
@@ -340,6 +357,9 @@ impl Render for Files {
                                 div()
                                     .id("content")
                                     .size_full()
+                                    .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                                        this.context_menu(None, ev.position, window, cx);
+                                    }))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.commit_rename(cx);
                                         this.sel.clear();

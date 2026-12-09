@@ -9,10 +9,11 @@
 //! (they must be on the surface's display). Without Lumen (no lumen_glass_manager_v1 v6) nothing
 //! is sent and `available()` stays false: controls then draw a solid look of their own.
 
+pub use lumen_protocols::client::lumen_glass_v1::Material;
 use gpui::{canvas, prelude::*, AnyElement, Bounds, Pixels, Window, WindowId};
 use lumen_protocols::client::{
     lumen_glass_manager_v1::LumenGlassManagerV1,
-    lumen_glass_v1::{self, LumenGlassV1, Material},
+    lumen_glass_v1::{self, LumenGlassV1},
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use std::{cell::RefCell, collections::HashMap};
@@ -33,6 +34,7 @@ struct Rect {
     w: i32,
     h: i32,
     radius: u32,
+    material: Material,
 }
 
 struct Attached {
@@ -62,6 +64,12 @@ pub fn available() -> bool {
 /// An invisible element filling its parent that registers the parent's bounds as control
 /// glass with corner `radius` (logical px). Put it inside a `.relative()` control.
 pub fn region(radius: f32) -> AnyElement {
+    region_of(radius, Material::Control)
+}
+
+/// Like [`region`] with another material: `Material::Slab` behind a menu window (Lumen draws
+/// it under the surface, frosted from what is below, the parent window included).
+pub fn region_of(radius: f32, material: Material) -> AnyElement {
     canvas(
         |_, _, _| (),
         move |bounds: Bounds<Pixels>, _, window: &mut Window, _| {
@@ -71,6 +79,7 @@ pub fn region(radius: f32) -> AnyElement {
                 w: f32::from(bounds.size.width).round() as i32,
                 h: f32::from(bounds.size.height).round() as i32,
                 radius: radius.round() as u32,
+                material,
             };
             WINDOWS.with(|w| w.borrow_mut().entry(Window::window_handle(window).window_id()).or_default().frame.push(r));
         },
@@ -101,7 +110,7 @@ fn flush(window: &mut Window) {
         }
         a.glass.clear();
         for r in &frame {
-            a.glass.add_region(r.x, r.y, r.w.max(0), r.h.max(0), r.radius, Material::Control);
+            a.glass.add_region(r.x, r.y, r.w.max(0), r.h.max(0), r.radius, r.material);
         }
         a.sent = frame;
         let _ = a.conn.flush();

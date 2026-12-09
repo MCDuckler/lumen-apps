@@ -27,7 +27,8 @@ actions!(
     [
         Open, Parent, Back, Forward, ToggleHidden, IconView, ListView, SelectAll, Deselect, Up,
         Down, Left, Right, SelectUp, SelectDown, SelectLeft, SelectRight, Close, Quit, Rename,
-        NewFolder, MoveToTrash, CopyItems, CutItems, PasteItems, Duplicate
+        NewFolder, MoveToTrash, CopyItems, CutItems, PasteItems, Duplicate, CopyPath, OpenTerminal,
+        PutBack, EmptyTrash
     ]
 );
 
@@ -657,6 +658,100 @@ impl Files {
     }
 }
 
+// ── Context menu ─────────────────────────────────────────────────────────────────────────
+impl Files {
+    /// Right-click on entry `i` (or on empty space): Finder's menu, on Lumen glass.
+    pub fn context_menu(&mut self, i: Option<usize>, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        use lumen_ui::menu::Item;
+        self.commit_rename(cx);
+        match i {
+            Some(i) if !self.sel.contains(i) => self.sel.only(i),
+            Some(_) => {}
+            None => self.sel.clear(),
+        }
+        cx.notify();
+        let n = self.sel.len();
+        let trash = self.in_trash();
+        let items = if n > 0 && trash {
+            vec![Item::new("Put Back", PutBack), Item::Separator, Item::new("Empty Trash…", EmptyTrash)]
+        } else if n > 0 {
+            vec![
+                Item::new("Open", Open).key("Enter"),
+                Item::Separator,
+                Item::new("Rename…", Rename).key("F2").enabled(n == 1),
+                Item::new("Duplicate", Duplicate).key("Ctrl+D"),
+                Item::new("Move to Trash", MoveToTrash).key("Delete"),
+                Item::Separator,
+                Item::new("Copy", CopyItems).key("Ctrl+C"),
+                Item::new("Cut", CutItems).key("Ctrl+X"),
+                Item::new("Copy Path", CopyPath),
+                Item::Separator,
+                Item::new("Open in Terminal", OpenTerminal).enabled(n == 1 && self.selected_entries().all(|e| e.is_dir)),
+            ]
+        } else if trash {
+            vec![Item::new("Empty Trash…", EmptyTrash).enabled(!self.entries.is_empty())]
+        } else {
+            let can_paste = self.clipboard.is_some() || cx.read_from_clipboard().and_then(|c| c.text()).is_some_and(|t| !ops::paths_from_text(&t).is_empty());
+            vec![
+                Item::new("New Folder", NewFolder).key("Ctrl+Shift+N"),
+                Item::new("Paste", PasteItems).key("Ctrl+V").enabled(can_paste),
+                Item::Separator,
+                Item::new("as Icons", IconView).key("Ctrl+1").checked(self.mode == ViewMode::Icons),
+                Item::new("as List", ListView).key("Ctrl+2").checked(self.mode == ViewMode::List),
+                Item::new("Show Hidden Files", ToggleHidden).key("Ctrl+H").checked(self.show_hidden),
+                Item::Separator,
+                Item::new("Open in Terminal", OpenTerminal),
+            ]
+        };
+        lumen_ui::menu::open(window, at, items, cx);
+    }
+
+    pub fn on_copy_path(&mut self, _: &CopyPath, _: &mut Window, cx: &mut Context<Self>) {
+        let paths: Vec<String> = self.selected_paths().iter().map(|p| p.display().to_string()).collect();
+        if !paths.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(paths.join("\n")));
+            self.notice = Some(if paths.len() == 1 { "Path copied".into() } else { format!("{} paths copied", paths.len()) });
+            cx.notify();
+        }
+    }
+
+    /// A terminal in the selected folder (or the open one): $TERMINAL, else the first found.
+    pub fn on_open_terminal(&mut self, _: &OpenTerminal, _: &mut Window, cx: &mut Context<Self>) {
+        let dir = self.selected_entries().find(|e| e.is_dir).map(|e| e.path.clone()).unwrap_or_else(|| self.dir.clone());
+        let candidates: Vec<String> = std::env::var("TERMINAL").ok().into_iter().chain(["alacritty", "kitty", "foot", "ptyxis", "gnome-terminal", "konsole", "xterm"].map(String::from)).collect();
+        let started = candidates.iter().any(|t| {
+            std::process::Command::new(t).current_dir(&dir).spawn().map(|mut c| {
+                std::thread::spawn(move || {
+                    let _ = c.wait();
+                });
+            }).is_ok()
+        });
+        if !started {
+            self.notice = Some("No terminal found (set $TERMINAL)".into());
+            cx.notify();
+        }
+    }
+
+    pub fn on_put_back(&mut self, _: &PutBack, _: &mut Window, cx: &mut Context<Self>) {
+        let paths = self.selected_paths();
+        if paths.is_empty() || !self.in_trash() {
+            return;
+        }
+        let n = paths.len();
+        self.run_op(format!("Putting back {n} item{}…", plural(n)), move || ops::put_back(&paths).map(|_| Vec::new()), cx);
+    }
+
+    pub fn on_empty_trash(&mut self, _: &EmptyTrash, _: &mut Window, cx: &mut Context<Self>) {
+        // From the menu: the toolbar button's second step (asks once more there).
+        if !self.in_trash() {
+            return;
+        }
+        self.empty_armed = true;
+        self.notice = Some("Click “Empty Trash? Click again” to remove everything for good".into());
+        cx.notify();
+    }
+}
+
 fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
@@ -722,6 +817,7 @@ fn main() {
     lumen_ui::app::application().run(move |cx: &mut App| {
         bind_keys(cx);
         lumen_ui::input::bind_keys(cx);
+        lumen_ui::menu::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         let options = lumen_ui::app::window_options("dev.lumen.Files", 1000., 640., cx);
         cx.open_window(options, move |window, cx| {

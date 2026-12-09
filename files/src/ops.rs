@@ -119,6 +119,28 @@ pub fn trash(paths: &[PathBuf]) -> io::Result<()> {
     }
 }
 
+/// Puts trashed items (paths in Trash/files) back where they came from (gio, via trash:// URIs).
+pub fn put_back(paths: &[PathBuf]) -> io::Result<()> {
+    for p in paths {
+        let Some(name) = p.file_name() else { continue };
+        let uri = format!("trash:///{}", uri_escape(&name.to_string_lossy()));
+        let out = std::process::Command::new("gio").args(["trash", "--restore", &uri]).output()?;
+        if !out.status.success() {
+            return Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string()));
+        }
+    }
+    Ok(())
+}
+
+fn uri_escape(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 pub fn empty_trash() -> io::Result<()> {
     let out = std::process::Command::new("gio").args(["trash", "--empty"]).output()?;
     if out.status.success() { Ok(()) } else { Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string())) }

@@ -4,6 +4,7 @@
 //! pane, soft toolbar capsules; glass is for menus and floating controls only. Apps draw their
 //! own traffic lights (client-side decorations); Lumen rounds the corners and draws the shadow.
 //!
+//! - [`menu`]: context menus on Lumen glass (native popups).
 //! - [`theme`]: palette and metrics.
 //! - [`chrome`]: the window frame: root, sidebar pane, toolbar, status bar, traffic lights.
 //! - [`controls`]: capsules, capsule buttons, symbols, icons, placeholders.
@@ -20,4 +21,5 @@ pub mod glass;
 pub mod icons;
 pub mod input;
 pub mod list;
+pub mod menu;
 pub mod theme;

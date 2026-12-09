@@ -51,9 +51,10 @@ protocol v6), drawn over the app; solid fallback elsewhere.
 - [x] Duplicate (Ctrl+D), open with default app (xdg-open). Open in Terminal: context menu.
 
 ## P4 Finder touches
-- [ ] Context menu (right-click on item / empty space): real Lumen glass slab behind it via
-      lumen_glass_v1 on the app's surface (regions follow the menu's bounds), falls back to
-      a solid menu elsewhere.
+- [x] Context menu (right-click on item / empty space): lumen-ui menu = native xdg_popup
+      (GPUI AnchoredPopup, grabbing) on Lumen slab glass, frosted from the window under it;
+      items dispatch the app's actions. Put Back / Copy Path / Open in Terminal. Needed
+      Lumen popup grabs (Lumen 2026-12-09).
 - [ ] Thumbnails: images from the freedesktop thumbnail cache (~/.cache/thumbnails, shared
       with GNOME), generated in the background with the image crate when missing.
 - [ ] Live updates: inotify watcher (notify crate) on the open folder, debounced reload that
