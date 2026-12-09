@@ -38,17 +38,17 @@ protocol v6), drawn over the app; solid fallback elsewhere.
 - [ ] Remember window size and last folder (~/.config/lumen/files.toml).
 
 ## P3 File operations
-- [ ] Text input component (from GPUI's input example, Apache-2.0): used by rename, search, path.
-- [ ] Rename inline (F2 / Enter on selected in Finder; here F2): name field over the label,
+- [x] Text input component (from GPUI's input example, Apache-2.0): used by rename, search, path.
+- [x] Rename inline (F2 / Enter on selected in Finder; here F2): name field over the label,
       selects stem, Enter commits, Esc cancels, errors shown.
-- [ ] New Folder (Ctrl+Shift+N) → "untitled folder", starts renaming.
-- [ ] Move to Trash (Delete): freedesktop trash spec (`trash` crate); Trash place lists
-      ~/.local/share/Trash/files, with Empty Trash and Put Back.
-- [ ] Copy/Cut/Paste (Ctrl+C/X/V) between folders and with other apps: clipboard as
+- [x] New Folder (Ctrl+Shift+N) → "untitled folder", starts renaming.
+- [x] Move to Trash (Delete) via `gio trash` (every mount); Trash place with Empty Trash
+      (asks twice). Put Back: with the context menu (P4).
+- [x] Copy/Cut/Paste (Ctrl+C/X/V) between folders and with other apps: clipboard as
       text/uri-list plus x-special/gnome-copied-files; copies run on a worker with progress
       in the status bar; name clashes get " copy" / " 2".
 - [ ] Drag and drop inside the app: onto folders and sidebar places (move; Ctrl = copy).
-- [ ] Duplicate (Ctrl+D), Open With default via xdg-open, Open in Terminal.
+- [x] Duplicate (Ctrl+D), open with default app (xdg-open). Open in Terminal: context menu.
 
 ## P4 Finder touches
 - [ ] Context menu (right-click on item / empty space): real Lumen glass slab behind it via
@@ -67,5 +67,6 @@ protocol v6), drawn over the app; solid fallback elsewhere.
 - [ ] Light mode following the system colour scheme (portal setting), same palette as GTK CSS.
 - [ ] Offer making it the default for inode/directory (xdg-mime) — ask the user first.
 
-Test: headless Lumen screenshots (scratch shot.sh, fake HOME), unit tests for model/ops on temp
+Test: headless Lumen with scripted input (`--shot SECS:key:…|type:…|click:X,Y`, Lumen headless),
+screenshots (scratch shot.sh, fake HOME), unit tests for model/ops on temp
 dirs. Never on the live display. File ops only ever in temp dirs during tests.

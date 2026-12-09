@@ -5,14 +5,16 @@
 
 mod icons;
 mod model;
+mod ops;
 mod selection;
 mod settings;
 mod view;
 
 use gpui::{
-    actions, prelude::*, App, ClickEvent, Context, FocusHandle, KeyBinding, KeyDownEvent,
-    ScrollStrategy, Task, UniformListScrollHandle, Window,
+    actions, prelude::*, App, ClickEvent, ClipboardItem, Context, Entity, FocusHandle, Focusable,
+    KeyBinding, KeyDownEvent, ScrollStrategy, Subscription, Task, UniformListScrollHandle, Window,
 };
+use lumen_ui::input::{InputEvent, TextInput};
 use model::{Entry, Place, Sort, SortKey};
 use selection::Selection;
 use std::{
@@ -24,7 +26,8 @@ actions!(
     files,
     [
         Open, Parent, Back, Forward, ToggleHidden, IconView, ListView, SelectAll, Deselect, Up,
-        Down, Left, Right, SelectUp, SelectDown, SelectLeft, SelectRight, Close, Quit
+        Down, Left, Right, SelectUp, SelectDown, SelectLeft, SelectRight, Close, Quit, Rename,
+        NewFolder, MoveToTrash, CopyItems, CutItems, PasteItems, Duplicate
     ]
 );
 
@@ -53,6 +56,28 @@ pub struct Files {
     generation: u64,
     error: Option<String>,
     typeahead: (String, Instant),
+    /// The inline name field while renaming.
+    pub renaming: Option<Renaming>,
+    /// Focus to move on the next render (it needs the window).
+    focus_next: Option<FocusHandle>,
+    /// Start renaming this path once the listing shows it (a new folder).
+    rename_after_load: Option<PathBuf>,
+    /// Copied or cut paths (true = cut).
+    clipboard: Option<(Vec<PathBuf>, bool)>,
+    /// A message for the status bar (errors of file operations).
+    pub notice: Option<String>,
+    /// What runs in the background ("Copying 3 items…").
+    pub busy: Option<String>,
+    /// Empty Trash asked once; the second click empties.
+    pub empty_armed: bool,
+    /// Select these once the next listing arrives (what a file operation made).
+    pending_select: Vec<PathBuf>,
+}
+
+pub struct Renaming {
+    pub path: PathBuf,
+    pub input: Entity<TextInput>,
+    _sub: Subscription,
 }
 
 impl Files {
@@ -75,6 +100,14 @@ impl Files {
             generation: 0,
             error: None,
             typeahead: (String::new(), Instant::now()),
+            renaming: None,
+            focus_next: None,
+            rename_after_load: None,
+            clipboard: None,
+            notice: None,
+            busy: None,
+            empty_armed: false,
+            pending_select: Vec::new(),
         };
         f.load(dir, select, cx);
         f.watch_places(cx);
@@ -109,7 +142,7 @@ impl Files {
                 if this.generation != generation {
                     return;
                 }
-                let keep: Vec<PathBuf> = if same {
+                let mut keep: Vec<PathBuf> = if same {
                     this.sel.set.iter().filter_map(|&i| this.entries.get(i)).map(|e| e.path.clone()).collect()
                 } else {
                     Vec::new()
@@ -125,6 +158,10 @@ impl Files {
                     }
                 }
                 this.sel.clear();
+                let made = std::mem::take(&mut this.pending_select);
+                if !made.is_empty() {
+                    keep = made;
+                }
                 for p in keep.iter().chain(select.iter()) {
                     if let Some(i) = this.entries.iter().position(|e| &e.path == p) {
                         this.sel.toggle(i);
@@ -132,6 +169,16 @@ impl Files {
                     }
                 }
                 this.loading = None;
+                if this.renaming.as_ref().is_some_and(|r| !this.entries.iter().any(|e| e.path == r.path)) {
+                    this.renaming = None;
+                }
+                if let Some(p) = this.rename_after_load.take() {
+                    if let Some(i) = this.entries.iter().position(|e| e.path == p) {
+                        this.sel.only(i);
+                        this.reveal(i);
+                        this.start_rename(i, cx);
+                    }
+                }
                 cx.notify();
             });
         }));
@@ -288,6 +335,11 @@ impl Files {
     }
 
     pub fn click(&mut self, i: usize, ev: &ClickEvent, cx: &mut Context<Self>) {
+        if self.renaming.as_ref().is_some_and(|r| Some(&r.path) == self.entries.get(i).map(|e| &e.path)) {
+            return; // a click into the name field being edited
+        }
+        self.commit_rename(cx);
+        self.notice = None;
         let m = ev.modifiers();
         if ev.click_count() >= 2 && !m.control && !m.shift {
             self.sel.only(i);
@@ -303,6 +355,9 @@ impl Files {
     }
 
     fn step(&mut self, dx: isize, dy: isize, extend: bool, cx: &mut Context<Self>) {
+        if self.renaming.is_some() {
+            return;
+        }
         let delta = match self.mode {
             ViewMode::Icons => dx + dy * self.cols as isize,
             ViewMode::List if dy != 0 => dy,
@@ -387,7 +442,10 @@ impl Files {
 
     /// Type-to-select: letters typed within a second of each other pick the first name that
     /// starts with them.
-    fn on_key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            return; // typing into a field
+        }
         let m = ev.keystroke.modifiers;
         if m.control || m.alt || m.platform {
             return;
@@ -407,6 +465,200 @@ impl Files {
             cx.notify();
         }
     }
+}
+
+// ── File operations ──────────────────────────────────────────────────────────────────────
+impl Files {
+    pub fn in_trash(&self) -> bool {
+        self.dir == model::trash_dir()
+    }
+
+    /// Inline rename of entry `i`: a name field with the name's stem selected (Finder).
+    fn start_rename(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(e) = self.entries.get(i) else { return };
+        let name = e.name.to_string();
+        let stem = if e.is_dir { name.len() } else { ops::split_ext(&name).0.len() };
+        let input = cx.new(|cx| {
+            let mut t = TextInput::new(name.clone(), "", cx);
+            t.select(0..stem, cx);
+            t
+        });
+        let sub = cx.subscribe(&input, |this, _, ev: &InputEvent, cx| match ev {
+            InputEvent::Submit => this.commit_rename(cx),
+            InputEvent::Cancel => this.cancel_rename(cx),
+            InputEvent::Changed => {}
+        });
+        self.focus_next = Some(input.read(cx).focus_handle(cx));
+        self.renaming = Some(Renaming { path: e.path.clone(), input, _sub: sub });
+        cx.notify();
+    }
+
+    fn cancel_rename(&mut self, cx: &mut Context<Self>) {
+        if self.renaming.take().is_some() {
+            self.focus_next = Some(self.focus.clone());
+            cx.notify();
+        }
+    }
+
+    pub fn commit_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(r) = self.renaming.take() else { return };
+        self.focus_next = Some(self.focus.clone());
+        let name = r.input.read(cx).text().to_string();
+        match ops::rename(&r.path, &name) {
+            Ok(to) => {
+                let d = self.dir.clone();
+                self.load(d, Some(to), cx);
+            }
+            Err(e) => self.notice = Some(e.to_string()),
+        }
+        cx.notify();
+    }
+
+    /// Runs a file operation on the background executor, then reloads selecting what it made.
+    fn run_op(&mut self, what: String, op: impl FnOnce() -> std::io::Result<Vec<PathBuf>> + Send + 'static, cx: &mut Context<Self>) {
+        self.busy = Some(what);
+        self.notice = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { op() }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = None;
+                let made = match result {
+                    Ok(made) => made,
+                    Err(e) => {
+                        this.notice = Some(e.to_string());
+                        Vec::new()
+                    }
+                };
+                let d = this.dir.clone();
+                this.load(d, None, cx);
+                // select what was made once listed
+                if !made.is_empty() {
+                    this.pending_select = made;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn selected_paths(&self) -> Vec<PathBuf> {
+        self.selected_entries().map(|e| e.path.clone()).collect()
+    }
+
+    pub fn on_rename(&mut self, _: &Rename, _: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(i), 1) = (self.sel.cursor.filter(|c| self.sel.contains(*c)), self.sel.len()) {
+            if !self.in_trash() {
+                self.start_rename(i, cx);
+            }
+        }
+    }
+
+    pub fn on_new_folder(&mut self, _: &NewFolder, _: &mut Window, cx: &mut Context<Self>) {
+        if self.in_trash() {
+            return;
+        }
+        match ops::new_folder(&self.dir) {
+            Ok(p) => {
+                self.rename_after_load = Some(p);
+                self.reload(cx);
+            }
+            Err(e) => {
+                self.notice = Some(e.to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn on_trash(&mut self, _: &MoveToTrash, _: &mut Window, cx: &mut Context<Self>) {
+        let paths = self.selected_paths();
+        if paths.is_empty() {
+            return;
+        }
+        if self.in_trash() {
+            self.notice = Some("Items in the Trash go with Empty Trash".into());
+            cx.notify();
+            return;
+        }
+        let n = paths.len();
+        self.run_op(format!("Moving {n} item{} to the Trash…", plural(n)), move || ops::trash(&paths).map(|_| Vec::new()), cx);
+    }
+
+    fn copy_or_cut(&mut self, cut: bool, cx: &mut Context<Self>) {
+        let paths = self.selected_paths();
+        if paths.is_empty() {
+            return;
+        }
+        // Other apps get file URIs as text.
+        let uris: Vec<String> = paths.iter().map(|p| format!("file://{}", p.display())).collect();
+        cx.write_to_clipboard(ClipboardItem::new_string(uris.join("\n")));
+        let n = paths.len();
+        self.notice = Some(format!("{n} item{} {}", plural(n), if cut { "cut" } else { "copied" }));
+        self.clipboard = Some((paths, cut));
+        cx.notify();
+    }
+
+    pub fn on_copy(&mut self, _: &CopyItems, _: &mut Window, cx: &mut Context<Self>) {
+        self.copy_or_cut(false, cx);
+    }
+
+    pub fn on_cut(&mut self, _: &CutItems, _: &mut Window, cx: &mut Context<Self>) {
+        self.copy_or_cut(true, cx);
+    }
+
+    pub fn on_paste(&mut self, _: &PasteItems, _: &mut Window, cx: &mut Context<Self>) {
+        if self.in_trash() {
+            return;
+        }
+        let (paths, cut) = match self.clipboard.clone() {
+            Some(c) => c,
+            None => {
+                let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+                (ops::paths_from_text(&text), false)
+            }
+        };
+        if paths.is_empty() {
+            return;
+        }
+        if cut {
+            self.clipboard = None;
+        }
+        let dir = self.dir.clone();
+        let n = paths.len();
+        let what = format!("{} {n} item{}…", if cut { "Moving" } else { "Copying" }, plural(n));
+        self.run_op(what, move || ops::transfer(&paths, &dir, cut), cx);
+    }
+
+    pub fn on_duplicate(&mut self, _: &Duplicate, _: &mut Window, cx: &mut Context<Self>) {
+        let paths = self.selected_paths();
+        if paths.is_empty() || self.in_trash() {
+            return;
+        }
+        let dir = self.dir.clone();
+        let n = paths.len();
+        self.run_op(format!("Duplicating {n} item{}…", plural(n)), move || ops::transfer(&paths, &dir, false), cx);
+    }
+
+    pub fn empty_trash_clicked(&mut self, cx: &mut Context<Self>) {
+        if !self.empty_armed {
+            self.empty_armed = true;
+            cx.notify();
+            return;
+        }
+        self.empty_armed = false;
+        self.run_op("Emptying the Trash…".into(), || ops::empty_trash().map(|_| Vec::new()), cx);
+    }
+
+    /// Moves focus where asked (from render, which has the window).
+    pub fn apply_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(f) = self.focus_next.take() {
+            window.focus(&f, cx);
+        }
+    }
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
 }
 
 pub fn spawn_detached(program: &str, arg: &std::path::Path) {
@@ -443,6 +695,13 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-left", SelectLeft, c),
         KeyBinding::new("shift-right", SelectRight, c),
         KeyBinding::new("ctrl-w", Close, c),
+        KeyBinding::new("f2", Rename, c),
+        KeyBinding::new("ctrl-shift-n", NewFolder, c),
+        KeyBinding::new("delete", MoveToTrash, c),
+        KeyBinding::new("ctrl-c", CopyItems, c),
+        KeyBinding::new("ctrl-x", CutItems, c),
+        KeyBinding::new("ctrl-v", PasteItems, c),
+        KeyBinding::new("ctrl-d", Duplicate, c),
         KeyBinding::new("ctrl-q", Quit, None),
     ]);
 }
@@ -462,6 +721,7 @@ fn main() {
     let start = start.or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
     lumen_ui::app::application().run(move |cx: &mut App| {
         bind_keys(cx);
+        lumen_ui::input::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         let options = lumen_ui::app::window_options("dev.lumen.Files", 1000., 640., cx);
         cx.open_window(options, move |window, cx| {

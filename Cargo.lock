@@ -2763,6 +2763,7 @@ dependencies = [
  "gpui_platform",
  "lumen-protocols",
  "raw-window-handle",
+ "unicode-segmentation",
  "wayland-backend",
  "wayland-client",
 ]

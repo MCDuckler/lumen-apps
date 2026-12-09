@@ -73,6 +73,24 @@ impl Files {
             )
             .child(chrome::title(folder_name(&self.dir)))
             .child(div().flex_1())
+            .when(self.in_trash(), |d| {
+                d.child(
+                    capsule().child(
+                        div()
+                            .id("empty-trash")
+                            .h(px(26.))
+                            .px(px(12.))
+                            .flex()
+                            .items_center()
+                            .rounded_full()
+                            .text_size(px(12.))
+                            .text_color(rgb(if self.empty_armed { 0xff6961 } else { TEXT }))
+                            .hover(|s| s.bg(rgba(HOVER)))
+                            .child(if self.empty_armed { "Empty Trash? Click again" } else { "Empty Trash" })
+                            .on_click(cx.listener(|this, _, _, cx| this.empty_trash_clicked(cx))),
+                    ),
+                )
+            })
             .child(
                 capsule()
                     .child(
@@ -108,8 +126,9 @@ impl Files {
                     .when(selected, |d| d.bg(rgba(0xffffff1a)))
                     .child(icon(icons::for_entry(e, 64), 60.)),
             )
-            .child(
-                div()
+            .child(match self.rename_field(e) {
+                Some(field) => div().w(px(TILE_W - 4.)).child(field).into_any_element(),
+                None => div()
                     .max_w(px(TILE_W - 6.))
                     .px(px(5.))
                     .rounded(px(5.))
@@ -119,8 +138,9 @@ impl Files {
                     .text_color(rgb(TEXT))
                     .when(selected, |d| d.bg(rgb(if active { ACCENT } else { SEL_INACTIVE })))
                     .when(e.is_link, |d| d.italic())
-                    .child(e.name.clone()),
-            )
+                    .child(e.name.clone())
+                    .into_any_element(),
+            })
             .on_click(cx.listener(move |this, ev, _, cx| {
                 cx.stop_propagation();
                 this.click(i, ev, cx);
@@ -174,7 +194,10 @@ impl Files {
                     .gap(px(8.))
                     .px(px(8.))
                     .child(icon(icons::for_entry(e, 16), 16.))
-                    .child(div().truncate().when(e.is_link, |d| d.italic()).child(e.name.clone())),
+                    .child(match self.rename_field(e) {
+                        Some(field) => div().flex_1().child(field).into_any_element(),
+                        None => div().truncate().when(e.is_link, |d| d.italic()).child(e.name.clone()).into_any_element(),
+                    }),
             )
             .child(list::cell(COL_DATE, selected).child(model::human_date(e.modified)))
             .child(list::cell(COL_SIZE, selected).flex().justify_end().child(if e.is_dir { "--".to_string() } else { model::human_size(e.size) }))
@@ -206,6 +229,12 @@ impl Files {
             .into_any_element()
     }
 
+    /// The name field when `e` is being renamed.
+    fn rename_field(&self, e: &model::Entry) -> Option<AnyElement> {
+        let r = self.renaming.as_ref().filter(|r| r.path == e.path)?;
+        Some(r.input.clone().into_any_element())
+    }
+
     fn path_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut crumbs = div().flex_1().flex().items_center().gap(px(2.)).min_w_0().overflow_hidden();
         let parts: Vec<PathBuf> = self.dir.ancestors().map(PathBuf::from).collect::<Vec<_>>().into_iter().rev().collect();
@@ -235,7 +264,14 @@ impl Files {
             0 => format!("{n} item{}", if n == 1 { "" } else { "s" }),
             s => format!("{s} of {n} selected"),
         };
-        chrome::status_bar().child(crumbs).child(div().flex_none().child(status))
+        let (status, warn) = match (&self.busy, &self.notice) {
+            (Some(b), _) => (b.clone(), false),
+            (None, Some(n)) => (n.clone(), true),
+            (None, None) => (status, false),
+        };
+        chrome::status_bar()
+            .child(crumbs)
+            .child(div().flex_none().max_w(px(360.)).truncate().when(warn, |d| d.text_color(rgb(TEXT))).child(status))
     }
 }
 
@@ -248,6 +284,7 @@ pub fn folder_name(p: &std::path::Path) -> String {
 
 impl Render for Files {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.apply_focus(window, cx);
         let content_w = f32::from(window.viewport_size().width) - INSET * 3. - SIDEBAR_W - GRID_PAD * 2.;
         self.cols = ((content_w / TILE_W).floor() as usize).max(1);
         let content = if let Some(err) = &self.error {
@@ -281,6 +318,13 @@ impl Render for Files {
             .on_action(cx.listener(Self::on_select_left))
             .on_action(cx.listener(Self::on_select_right))
             .on_action(cx.listener(Self::on_close))
+            .on_action(cx.listener(Self::on_rename))
+            .on_action(cx.listener(Self::on_new_folder))
+            .on_action(cx.listener(Self::on_trash))
+            .on_action(cx.listener(Self::on_copy))
+            .on_action(cx.listener(Self::on_cut))
+            .on_action(cx.listener(Self::on_paste))
+            .on_action(cx.listener(Self::on_duplicate))
             .on_key_down(cx.listener(Self::on_key_down))
             .child(self.sidebar(window, cx))
             .child(
@@ -297,7 +341,9 @@ impl Render for Files {
                                     .id("content")
                                     .size_full()
                                     .on_click(cx.listener(|this, _, _, cx| {
+                                        this.commit_rename(cx);
                                         this.sel.clear();
+                                        this.empty_armed = false;
                                         cx.notify();
                                     }))
                                     .child(content),
