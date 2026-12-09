@@ -148,6 +148,14 @@ pub fn empty_trash() -> io::Result<()> {
 
 /// Paths from clipboard text: file:// URIs or absolute paths, one per line.
 pub fn paths_from_text(text: &str) -> Vec<PathBuf> {
+    // One line of shell words ('/a b/c' /d): what Lumen Files and terminals put as text.
+    let t = text.trim();
+    if !t.contains('\n') && (t.starts_with('\'') || t.contains(" /") || t.contains(" '/")) {
+        let words = shell_words(t);
+        if !words.is_empty() && words.iter().all(|w| w.starts_with('/')) {
+            return words.into_iter().map(PathBuf::from).filter(|p| exists(p)).collect();
+        }
+    }
     text.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#') && *l != "copy" && *l != "cut")
@@ -159,9 +167,61 @@ pub fn paths_from_text(text: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Splits shell words: single quotes, double quotes, backslash escapes.
+fn shell_words(s: &str) -> Vec<String> {
+    let (mut out, mut cur, mut any) = (Vec::new(), String::new(), false);
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        match c {
+            '\'' => {
+                any = true;
+                for c in it.by_ref() {
+                    if c == '\'' {
+                        break;
+                    }
+                    cur.push(c);
+                }
+            }
+            '"' => {
+                any = true;
+                while let Some(c) = it.next() {
+                    match c {
+                        '"' => break,
+                        '\\' => cur.extend(it.next()),
+                        c => cur.push(c),
+                    }
+                }
+            }
+            '\\' => {
+                any = true;
+                cur.extend(it.next());
+            }
+            c if c.is_whitespace() => {
+                if any {
+                    out.push(std::mem::take(&mut cur));
+                    any = false;
+                }
+            }
+            c => {
+                any = true;
+                cur.push(c);
+            }
+        }
+    }
+    if any {
+        out.push(cur);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_text() {
+        assert_eq!(shell_words(r"'/a b/c' /d '/it'\''s'"), ["/a b/c", "/d", "/it's"]);
+    }
 
     fn tmp(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("lumen-files-test-{tag}-{}", std::process::id()));

@@ -94,6 +94,8 @@ pub struct Files {
     pub win_size: (f32, f32),
     save_pending: bool,
     pub quicklook: Option<quicklook::QuickLook>,
+    /// `clipboard` went to the system clipboard too (so another app's copy replaces it).
+    clipboard_shared: bool,
 }
 
 /// The toolbar search: results from the open folder and everything below it.
@@ -154,6 +156,7 @@ impl Files {
             win_size: saved.size,
             save_pending: false,
             quicklook: None,
+            clipboard_shared: false,
         };
         f.load(dir, select, cx);
         f.watch_places(cx);
@@ -756,31 +759,41 @@ impl Files {
         self.run_op(format!("Moving {n} item{} to the Trash…", plural(n)), move || ops::trash(&paths).map(|_| Vec::new()), cx);
     }
 
-    fn copy_or_cut(&mut self, cut: bool, cx: &mut Context<Self>) {
+    fn copy_or_cut(&mut self, cut: bool, window: &Window, cx: &mut Context<Self>) {
         let paths = self.selected_paths();
         if paths.is_empty() {
             return;
         }
-        // Other apps get file URIs as text.
-        let uris: Vec<String> = paths.iter().map(|p| format!("file://{}", p.display())).collect();
-        cx.write_to_clipboard(ClipboardItem::new_string(uris.join("\n")));
+        // Other apps get files (uri-list, GNOME's list, the image itself) and terminals the
+        // quoted paths; without that clipboard, the paths as text.
+        let shared = lumen_ui::clipboard::copy_files(window, &paths, cut);
+        if !shared {
+            let text: Vec<String> = paths.iter().map(|p| lumen_ui::clipboard::shell_quote(&p.to_string_lossy())).collect();
+            cx.write_to_clipboard(ClipboardItem::new_string(text.join(" ")));
+        }
+        self.clipboard_shared = shared;
         let n = paths.len();
         self.notice = Some(format!("{n} item{} {}", plural(n), if cut { "cut" } else { "copied" }));
         self.clipboard = Some((paths, cut));
         cx.notify();
     }
 
-    pub fn on_copy(&mut self, _: &CopyItems, _: &mut Window, cx: &mut Context<Self>) {
-        self.copy_or_cut(false, cx);
+    pub fn on_copy(&mut self, _: &CopyItems, window: &mut Window, cx: &mut Context<Self>) {
+        self.copy_or_cut(false, window, cx);
     }
 
-    pub fn on_cut(&mut self, _: &CutItems, _: &mut Window, cx: &mut Context<Self>) {
-        self.copy_or_cut(true, cx);
+    pub fn on_cut(&mut self, _: &CutItems, window: &mut Window, cx: &mut Context<Self>) {
+        self.copy_or_cut(true, window, cx);
     }
 
     pub fn on_paste(&mut self, _: &PasteItems, _: &mut Window, cx: &mut Context<Self>) {
         if self.in_trash() {
             return;
+        }
+        // Something copied elsewhere since: that, not our old copy.
+        if self.clipboard_shared && !lumen_ui::clipboard::owns() {
+            self.clipboard = None;
+            self.clipboard_shared = false;
         }
         let (paths, cut) = match self.clipboard.clone() {
             Some(c) => c,

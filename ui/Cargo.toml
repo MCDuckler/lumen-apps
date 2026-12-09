@@ -15,3 +15,4 @@ lumen-protocols = { path = "../../lumen/crates/lumen-protocols", features = ["cl
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 raw-window-handle = "0.6"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }

@@ -3,9 +3,14 @@
 //! from other apps are copied.
 
 use crate::{icons, model, ops, plural, Files};
-use gpui::{div, img, prelude::*, px, rgb, rgba, App, Context, ExternalPaths, Pixels, Point, Render, WeakEntity, Window};
+use gpui::{div, img, prelude::*, px, rgb, rgba, App, Context, ExternalDragPayload, ExternalPaths, FileDragPaths, Pixels, Point, Render, WeakEntity, Window};
 use lumen_ui::theme::*;
 use std::{cell::RefCell, path::{Path, PathBuf}};
+
+thread_local! {
+    /// The paths of our last drag handed to the system (to recognise it coming back).
+    static OUTGOING: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+}
 
 /// What is being dragged. Built at render time per item; the paths are taken when the drag
 /// starts (the selection then, or just the item if it was not selected).
@@ -18,6 +23,17 @@ pub struct Dragged {
 impl Dragged {
     pub fn new(source: WeakEntity<Files>, index: usize) -> Dragged {
         Dragged { source, index, paths: RefCell::new(Vec::new()) }
+    }
+
+    /// Leaving the window, the drag becomes a system one (text/uri-list) other apps take:
+    /// terminals insert the paths, browsers and chats attach the files.
+    pub fn external(&self) -> Option<ExternalDragPayload> {
+        let paths = self.paths.borrow();
+        if paths.is_empty() {
+            return None;
+        }
+        OUTGOING.with(|o| *o.borrow_mut() = paths.clone());
+        Some(ExternalDragPayload::Files(FileDragPaths::new(paths.iter().map(|p| (p.clone(), p.is_dir())))))
     }
 
     /// The drag preview (called once, as the drag starts).
@@ -103,8 +119,13 @@ impl Files {
         self.drop_paths(target, paths, copy, cx);
     }
 
-    pub fn on_drop_external(&mut self, target: PathBuf, d: &ExternalPaths, cx: &mut Context<Self>) {
-        self.drop_paths(target, d.paths().to_vec(), true, cx);
+    /// A system drop: from another app (copy), or one of ours that left the window and came
+    /// back (still a move, as inside the window; Ctrl copies).
+    pub fn on_drop_external(&mut self, target: PathBuf, d: &ExternalPaths, window: &Window, cx: &mut Context<Self>) {
+        let paths = d.paths().to_vec();
+        let ours = OUTGOING.with(|o| std::mem::take(&mut *o.borrow_mut())) == paths;
+        let copy = !ours || window.modifiers().control;
+        self.drop_paths(target, paths, copy, cx);
     }
 }
 

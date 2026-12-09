@@ -16,6 +16,7 @@
 
 pub mod app;
 pub mod chrome;
+pub mod clipboard;
 pub mod controls;
 pub mod glass;
 pub mod icons;

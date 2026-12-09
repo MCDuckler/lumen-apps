@@ -142,6 +142,7 @@ impl Files {
         div()
             .id(("tile", i))
             .on_drag(dnd::Dragged::new(cx.weak_entity(), i), |d, at, w, cx| d.start(at, w, cx))
+            .external_drag_payload(|d: &dnd::Dragged, _, _| d.external())
             .when_some(folder, |d, target| drop_target(d, target, cx))
             .w(px(TILE_W))
             .h(px(TILE_H))
@@ -230,6 +231,7 @@ impl Files {
         let folder = e.is_dir.then(|| e.path.clone());
         list::row(("row", i), selected, active, i % 2 == 1)
             .on_drag(dnd::Dragged::new(cx.weak_entity(), i), |d, at, w, cx| d.start(at, w, cx))
+            .external_drag_payload(|d: &dnd::Dragged, _, _| d.external())
             .when_some(folder, |d, target| drop_target(d, target, cx))
             .child(
                 div()
@@ -430,7 +432,7 @@ impl Render for Files {
                                             let here = here.clone();
                                             move |this, d: &dnd::Dragged, window, cx| this.on_drop_internal(here.clone(), d, window, cx)
                                         }))
-                                        .on_drop(cx.listener(move |this, d: &ExternalPaths, _, cx| this.on_drop_external(here.clone(), d, cx)))
+                                        .on_drop(cx.listener(move |this, d: &ExternalPaths, window, cx| this.on_drop_external(here.clone(), d, window, cx)))
                                     })
                                     .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                                         this.context_menu(None, ev.position, window, cx);
@@ -580,9 +582,9 @@ fn drop_target(d: gpui::Stateful<gpui::Div>, target: PathBuf, cx: &mut Context<F
             cx.stop_propagation();
             this.on_drop_internal(t2.clone(), d, window, cx);
         }))
-        .on_drop(cx.listener(move |this, d: &ExternalPaths, _, cx| {
+        .on_drop(cx.listener(move |this, d: &ExternalPaths, window, cx| {
             cx.stop_propagation();
-            this.on_drop_external(t3.clone(), d, cx);
+            this.on_drop_external(t3.clone(), d, window, cx);
         }))
 }
 
