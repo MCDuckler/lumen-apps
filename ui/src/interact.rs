@@ -11,6 +11,8 @@ use gpui::{prelude::*, Bounds, MouseButton, MouseDownEvent, MouseUpEvent, Pixels
 use lumen_motion::{presets, Params, Spring};
 use std::{cell::RefCell, collections::HashMap, time::Instant};
 
+const SHIMMER_T: f32 = 0.55;
+
 pub struct Ctl {
     hover: Spring,
     press: Spring,
@@ -26,6 +28,8 @@ pub struct Ctl {
     pub extra: HashMap<&'static str, Spring>,
     /// Glass group (lumen_glass_v1 v8): controls in the same non-zero group melt together.
     pub group: u32,
+    /// When the last press was let go (the rim shimmer runs from then).
+    released: Option<Instant>,
 }
 
 impl Ctl {
@@ -42,6 +46,7 @@ impl Ctl {
             bounds: None,
             extra: HashMap::new(),
             group: 0,
+            released: None,
         }
     }
 
@@ -65,6 +70,8 @@ pub struct Frame {
     pub press: f32,
     /// Light point relative to the control's top-left corner (logical px).
     pub light: (f32, f32),
+    /// Release shimmer progress 0..1 (0 = none).
+    pub shimmer: f32,
 }
 
 thread_local! {
@@ -116,6 +123,9 @@ pub fn attach(d: Stateful<Div>, key: SharedString) -> Stateful<Div> {
 
 fn release(window: &mut Window, key: &SharedString) {
     with(window, key, |c| {
+        if c.pressed {
+            c.released = Some(Instant::now());
+        }
         c.pressed = false;
         c.press_at = None;
         c.drag_at = None;
@@ -149,8 +159,17 @@ pub fn step(window: &mut Window, key: &SharedString, bounds: Bounds<Pixels>) -> 
             s.step(dt);
             changed |= s.value != before;
         }
+        // The shimmer: 0.55 s, easing out, from the release.
+        let shimmer = match c.released.map(|r| r.elapsed().as_secs_f32() / SHIMMER_T) {
+            Some(u) if u < 1.0 && !lumen_motion::reduced_motion() => 1.0 - (1.0 - u) * (1.0 - u),
+            _ => {
+                c.released = None;
+                0.0
+            }
+        };
+        changed |= shimmer > 0.0;
         let moving = changed || !(c.hover.settled() && c.press.settled() && c.lx.settled() && c.ly.settled() && c.extra.values().all(Spring::settled));
-        (Frame { hover: c.hover.value.clamp(0.0, 1.0), press: c.press.value.max(0.0), light: (c.lx.value, c.ly.value) }, moving)
+        (Frame { hover: c.hover.value.clamp(0.0, 1.0), press: c.press.value.max(0.0), light: (c.lx.value, c.ly.value), shimmer }, moving)
     });
     if moving {
         window.request_animation_frame();
@@ -192,6 +211,7 @@ pub fn current(window: &Window, key: &SharedString) -> Frame {
             hover: c.hover.value.clamp(0.0, 1.0),
             press: c.press.value.max(0.0),
             light: (c.lx.value, c.ly.value),
+            shimmer: 0.0,
         })
     })
 }

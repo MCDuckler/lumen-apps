@@ -39,6 +39,8 @@ struct Rect {
     interact: Option<[f32; 4]>,
     /// v8 set_region_group (0 = none).
     group: u32,
+    /// v8 set_region_shimmer progress (0 = none).
+    shimmer: f32,
 }
 
 struct Attached {
@@ -86,6 +88,7 @@ pub fn region_of(radius: f32, material: Material) -> AnyElement {
                 material,
                 interact: None,
                 group: 0,
+                shimmer: 0.0,
             };
             WINDOWS.with(|w| w.borrow_mut().entry(Window::window_handle(window).window_id()).or_default().frame.push(r));
         },
@@ -118,6 +121,7 @@ pub fn region_live(radius: f32, material: Material, key: gpui::SharedString) -> 
                 material,
                 interact: Some([f.hover, f.press, f.light.0 + grow, f.light.1 + grow]),
                 group,
+                shimmer: f.shimmer,
             };
             if !available() {
                 let a = (0.035 * f.hover + 0.07 * f.press).min(0.12);
@@ -168,12 +172,15 @@ fn flush(window: &mut Window, hidden: bool) {
         for r in &frame {
             a.glass.add_region(r.x, r.y, r.w.max(0), r.h.max(0), r.radius, r.material);
             if let (true, Some([h, p, lx, ly])) = (v7, r.interact) {
-                if h > 0.001 || p > 0.001 {
+                if h > 0.001 || p > 0.001 || r.shimmer > 0.0 {
                     a.glass.set_region_state((h * 1000.0) as u32, (p * 1000.0).min(1000.0) as u32, lx as f64, ly as f64);
                 }
             }
             if v8 && r.group != 0 {
                 a.glass.set_region_group(r.group);
+            }
+            if v8 && r.shimmer > 0.0 && r.shimmer < 1.0 {
+                a.glass.set_region_shimmer((r.shimmer * 1000.0) as u32);
             }
         }
         a.sent = frame;
