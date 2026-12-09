@@ -73,7 +73,10 @@ protocol v6), drawn over the app; solid fallback elsewhere.
 - [x] Perf check: 10 300 entries list+sort 15 ms, in-app reload 17–20 ms (LUMEN_FILES_TRACE=1);
       first open 108 ms incl. window/Vulkan start. Rows are virtual (uniform_list).
 - [ ] Light mode following the system colour scheme (portal setting), same palette as GTK CSS.
+      Deferred 2026-12-09: system is prefer-dark; needs lumen-ui theme as runtime values.
 - [ ] Offer making it the default for inode/directory (xdg-mime) — ask the user first.
+      Note: already the implicit default (user mime cache from install.sh, no mimeapps.list
+      pin) — asked the user 2026-12-09 whether to pin it or restore Nautilus.
 
 Test: headless Lumen with scripted input (`--shot SECS:key:…|type:…|click:X,Y`, Lumen headless),
 screenshots (scratch shot.sh, fake HOME), unit tests for model/ops on temp
