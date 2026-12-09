@@ -1,0 +1,66 @@
+# Lumen Files: refinement plan
+
+Goal: replace Nautilus/Dolphin for daily use. Finder (macOS Tahoe) behaviour and look, glass only
+where Tahoe has it (menus, popovers, floating controls), fast on big folders.
+
+Today (1822889): one icon grid, sidebar of XDG folders, back/forward, hidden toggle, double-click
+open. Sync listing on the UI thread, every entry built every frame, no keyboard, no file ops.
+
+## P1 Core: model, speed, views, keyboard
+- [ ] Model split: `Folder` (path, entries with metadata: size, mtime, kind, hidden, symlink),
+      `Selection` (set + anchor + cursor), `History`. Pure Rust, unit-tested.
+- [ ] Listing off the UI thread (background executor); stale results dropped by generation id.
+      Metadata read once per listing.
+- [ ] Sorting: name (natural, case-insensitive), date, size, kind; folders first; asc/desc.
+- [ ] Virtualized views (uniform_list): icon grid in rows of N (N from width), list view with
+      columns Name / Date Modified / Size / Kind, header click sorts. Toolbar segmented
+      control switches; choice remembered per app.
+- [ ] Selection: click, Ctrl-click toggle, Shift-click range, Ctrl+A, click on empty clears.
+- [ ] Keyboard (actions + bindings): arrows (grid-aware), Enter/Ctrl+O open, Backspace and
+      Alt+Up parent, Alt+Left/Right back/forward, Ctrl+H hidden, Ctrl+1/2 views, type-to-select,
+      Esc clears, Ctrl+W/Ctrl+Q close.
+- [ ] Selection highlight Finder-style: accent pill on the name, grey rounded tile behind icon;
+      greyed when window inactive.
+
+## P2 Navigation chrome
+- [ ] Path bar at the bottom (Finder): breadcrumb, each segment clickable; status "N items, X
+      selected, Y free" from statvfs.
+- [ ] Sidebar: Favourites (XDG dirs + GTK bookmarks file shared with Nautilus), Locations
+      (Computer, mounted removable drives from /proc/mounts under /run/media and /media, with
+      eject via `udisksctl unmount`), Trash.
+- [ ] Toolbar: back/forward pill, title, view switch, search field (glass-free, Finder pill).
+- [ ] Go to folder: Ctrl+L opens a path field (text input), Enter goes.
+- [ ] Remember window size and last folder (~/.config/lumen/files.toml).
+
+## P3 File operations
+- [ ] Text input component (from GPUI's input example, Apache-2.0): used by rename, search, path.
+- [ ] Rename inline (F2 / Enter on selected in Finder; here F2): name field over the label,
+      selects stem, Enter commits, Esc cancels, errors shown.
+- [ ] New Folder (Ctrl+Shift+N) → "untitled folder", starts renaming.
+- [ ] Move to Trash (Delete): freedesktop trash spec (`trash` crate); Trash place lists
+      ~/.local/share/Trash/files, with Empty Trash and Put Back.
+- [ ] Copy/Cut/Paste (Ctrl+C/X/V) between folders and with other apps: clipboard as
+      text/uri-list plus x-special/gnome-copied-files; copies run on a worker with progress
+      in the status bar; name clashes get " copy" / " 2".
+- [ ] Drag and drop inside the app: onto folders and sidebar places (move; Ctrl = copy).
+- [ ] Duplicate (Ctrl+D), Open With default via xdg-open, Open in Terminal.
+
+## P4 Finder touches
+- [ ] Context menu (right-click on item / empty space): real Lumen glass slab behind it via
+      lumen_glass_v1 on the app's surface (regions follow the menu's bounds), falls back to
+      a solid menu elsewhere.
+- [ ] Thumbnails: images from the freedesktop thumbnail cache (~/.cache/thumbnails, shared
+      with GNOME), generated in the background with the image crate when missing.
+- [ ] Live updates: inotify watcher (notify crate) on the open folder, debounced reload that
+      keeps selection and scroll.
+- [ ] Search: filter current folder as you type; Enter searches subfolders (background walk,
+      cancellable, results stream in).
+- [ ] Quick Look: Space shows a preview overlay (images, text head), Space/Esc closes.
+
+## P5 Polish and rollout
+- [ ] Perf check: 10 000-entry folder opens < 100 ms to first frame, scroll stays 60/120 fps.
+- [ ] Light mode following the system colour scheme (portal setting), same palette as GTK CSS.
+- [ ] Offer making it the default for inode/directory (xdg-mime) — ask the user first.
+
+Test: headless Lumen screenshots (scratch shot.sh, fake HOME), unit tests for model/ops on temp
+dirs. Never on the live display. File ops only ever in temp dirs during tests.

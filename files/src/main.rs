@@ -1,61 +1,140 @@
 //! Lumen Files: a Finder-style file browser on GPUI.
 //!
-//! Glass the way Tahoe uses it, sparingly: the window and the file grid are solid, the sidebar
-//! floats as a lighter pane, the toolbar sits in the window colour. The app draws its own
-//! traffic lights (client-side decorations); Lumen rounds the corners and draws the shadow.
+//! The look and window frame come from lumen-ui, shared by all Lumen apps.
+//! Plan: ../plans/files.md.
 
 mod icons;
 mod model;
+mod selection;
+mod settings;
+mod view;
 
 use gpui::{
-    div, img, prelude::*, px, rgb, rgba, size, App, Bounds, ClickEvent, Context,
-    FontWeight, Hsla, MouseButton, SharedString, Window, WindowBounds, WindowDecorations,
-    WindowOptions,
+    actions, prelude::*, App, ClickEvent, Context, FocusHandle, KeyBinding, KeyDownEvent,
+    ScrollStrategy, Task, UniformListScrollHandle, Window,
 };
-use model::{Entry, Place};
-use std::path::PathBuf;
+use model::{Entry, Place, Sort, SortKey};
+use selection::Selection;
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
-const WINDOW_BG: u32 = 0x1e1e1e;
-const SIDEBAR_BG: u32 = 0x2a2a2c;
-const TEXT: u32 = 0xf5f5f7;
-const TEXT_DIM: u32 = 0x98989d;
-const ACCENT: u32 = 0x0a84ff;
-const HAIRLINE: u32 = 0xffffff12;
-/// Lumen's window corner is 26; the sidebar sits 8 in, so its corners are 18 (concentric).
-const INSET: f32 = 8.;
-const SIDEBAR_RADIUS: f32 = 18.;
-const SIDEBAR_W: f32 = 200.;
-const TILE_W: f32 = 104.;
+actions!(
+    files,
+    [
+        Open, Parent, Back, Forward, ToggleHidden, IconView, ListView, SelectAll, Deselect, Up,
+        Down, Left, Right, SelectUp, SelectDown, SelectLeft, SelectRight, Close, Quit
+    ]
+);
 
-struct Files {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ViewMode {
+    Icons,
+    List,
+}
+
+pub struct Files {
     places: Vec<Place>,
     dir: PathBuf,
+    /// Sorted, as shown.
     entries: Vec<Entry>,
+    sort: Sort,
+    mode: ViewMode,
     back: Vec<PathBuf>,
     forward: Vec<PathBuf>,
-    selected: Option<usize>,
+    sel: Selection,
     show_hidden: bool,
+    focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+    /// Icon-grid columns at the last render (for arrow keys).
+    cols: usize,
+    loading: Option<Task<()>>,
+    generation: u64,
+    error: Option<String>,
+    typeahead: (String, Instant),
 }
 
 impl Files {
-    fn new(dir: PathBuf) -> Self {
+    fn new(dir: PathBuf, cx: &mut Context<Self>) -> Self {
+        let saved = settings::load();
         let mut f = Files {
             places: model::places(),
             dir: PathBuf::new(),
             entries: Vec::new(),
+            sort: saved.sort,
+            mode: saved.mode,
             back: Vec::new(),
             forward: Vec::new(),
-            selected: None,
-            show_hidden: false,
+            sel: Selection::default(),
+            show_hidden: saved.hidden,
+            focus: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
+            cols: 1,
+            loading: None,
+            generation: 0,
+            error: None,
+            typeahead: (String::new(), Instant::now()),
         };
-        f.load(dir);
+        f.load(dir, None, cx);
         f
     }
 
-    fn load(&mut self, dir: PathBuf) {
-        self.entries = model::list(&dir, self.show_hidden);
-        self.dir = dir;
-        self.selected = None;
+    /// Lists `dir` on a background thread; the newest request wins. `select` names an entry to
+    /// select once listed (the folder we came out of, going up).
+    fn load(&mut self, dir: PathBuf, select: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.generation += 1;
+        let generation = self.generation;
+        let same = dir == self.dir;
+        let hidden = self.show_hidden;
+        let sort = self.sort;
+        if !same {
+            self.dir = dir.clone();
+            self.entries.clear();
+            self.sel.clear();
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        }
+        self.loading = Some(cx.spawn(async move |this, cx| {
+            let listing = cx
+                .background_executor()
+                .spawn(async move {
+                    model::list(&dir, hidden).map(|mut v| {
+                        model::sort(&mut v, sort);
+                        v
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                let keep: Vec<PathBuf> = if same {
+                    this.sel.set.iter().filter_map(|&i| this.entries.get(i)).map(|e| e.path.clone()).collect()
+                } else {
+                    Vec::new()
+                };
+                match listing {
+                    Ok(v) => {
+                        this.entries = v;
+                        this.error = None;
+                    }
+                    Err(e) => {
+                        this.entries.clear();
+                        this.error = Some(e.to_string());
+                    }
+                }
+                this.sel.clear();
+                for p in keep.iter().chain(select.iter()) {
+                    if let Some(i) = this.entries.iter().position(|e| &e.path == p) {
+                        this.sel.toggle(i);
+                        this.reveal(i);
+                    }
+                }
+                this.loading = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     fn go(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
@@ -64,288 +143,249 @@ impl Files {
         }
         self.back.push(self.dir.clone());
         self.forward.clear();
-        self.load(dir);
+        self.load(dir, None, cx);
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        let d = self.dir.clone();
+        self.load(d, None, cx);
+    }
+
+    fn set_sort(&mut self, key: SortKey, cx: &mut Context<Self>) {
+        let selected: Vec<PathBuf> = self.selected_entries().map(|e| e.path.clone()).collect();
+        self.sort = if self.sort.key == key {
+            Sort { key, ascending: !self.sort.ascending }
+        } else {
+            Sort { key, ascending: key == SortKey::Name || key == SortKey::Kind }
+        };
+        model::sort(&mut self.entries, self.sort);
+        self.save_settings();
+        self.sel.clear();
+        for p in selected {
+            if let Some(i) = self.entries.iter().position(|e| e.path == p) {
+                self.sel.toggle(i);
+            }
+        }
         cx.notify();
     }
 
-    fn go_back(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(d) = self.back.pop() {
-            self.forward.push(self.dir.clone());
-            self.load(d);
+    fn set_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
+        self.mode = mode;
+        self.save_settings();
+        if let Some(c) = self.sel.cursor {
+            self.reveal(c);
+        }
+        cx.notify();
+    }
+
+    fn save_settings(&self) {
+        settings::save(&settings::Settings { mode: self.mode, sort: self.sort, hidden: self.show_hidden });
+    }
+
+    fn selected_entries(&self) -> impl Iterator<Item = &Entry> {
+        self.sel.set.iter().filter_map(|&i| self.entries.get(i))
+    }
+
+    /// Scrolls the entry into view.
+    fn reveal(&self, i: usize) {
+        let row = match self.mode {
+            ViewMode::Icons => i / self.cols.max(1),
+            ViewMode::List => i,
+        };
+        self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+    }
+
+    /// Opens what is selected: a folder is entered, files go to their default app.
+    fn open_selected(&mut self, cx: &mut Context<Self>) {
+        let picked: Vec<Entry> = self.selected_entries().cloned().collect();
+        if let Some(d) = picked.iter().find(|e| e.is_dir) {
+            let p = d.path.clone();
+            self.go(p, cx);
+            return;
+        }
+        for e in picked {
+            spawn_detached("xdg-open", &e.path);
+        }
+    }
+
+    pub fn click(&mut self, i: usize, ev: &ClickEvent, cx: &mut Context<Self>) {
+        let m = ev.modifiers();
+        if ev.click_count() >= 2 && !m.control && !m.shift {
+            self.sel.only(i);
+            self.open_selected(cx);
+        } else if m.control {
+            self.sel.toggle(i);
+        } else if m.shift {
+            self.sel.extend_to(i);
+        } else {
+            self.sel.only(i);
+        }
+        cx.notify();
+    }
+
+    fn step(&mut self, dx: isize, dy: isize, extend: bool, cx: &mut Context<Self>) {
+        let delta = match self.mode {
+            ViewMode::Icons => dx + dy * self.cols as isize,
+            ViewMode::List if dy != 0 => dy,
+            ViewMode::List => return,
+        };
+        if let Some(i) = self.sel.step(delta, self.entries.len(), extend) {
+            self.reveal(i);
             cx.notify();
         }
     }
 
-    fn go_forward(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+    // ── Actions ──────────────────────────────────────────────────────────────────────────
+    fn on_open(&mut self, _: &Open, _: &mut Window, cx: &mut Context<Self>) {
+        self.open_selected(cx);
+    }
+    fn on_parent(&mut self, _: &Parent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(parent) = self.dir.parent().map(PathBuf::from) else { return };
+        let came_from = self.dir.clone();
+        self.back.push(self.dir.clone());
+        self.forward.clear();
+        self.load(parent, Some(came_from), cx);
+    }
+    fn on_back(&mut self, _: &Back, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(d) = self.back.pop() {
+            let came_from = self.dir.clone();
+            self.forward.push(came_from.clone());
+            self.load(d, Some(came_from), cx);
+        }
+    }
+    fn on_forward(&mut self, _: &Forward, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(d) = self.forward.pop() {
             self.back.push(self.dir.clone());
-            self.load(d);
-            cx.notify();
+            self.load(d, None, cx);
         }
     }
-
-    fn toggle_hidden(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_toggle_hidden(&mut self, _: &ToggleHidden, _: &mut Window, cx: &mut Context<Self>) {
         self.show_hidden = !self.show_hidden;
-        let d = self.dir.clone();
-        self.load(d);
+        self.save_settings();
+        self.reload(cx);
+    }
+    fn on_icon_view(&mut self, _: &IconView, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_mode(ViewMode::Icons, cx);
+    }
+    fn on_list_view(&mut self, _: &ListView, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_mode(ViewMode::List, cx);
+    }
+    fn on_select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        self.sel.all(self.entries.len());
         cx.notify();
     }
-
-    fn activate(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(e) = self.entries.get(ix) else { return };
-        if e.is_dir {
-            let p = e.path.clone();
-            self.go(p, cx);
-        } else {
-            let _ = std::process::Command::new("xdg-open").arg(&e.path).spawn().map(|mut c| {
-                std::thread::spawn(move || {
-                    let _ = c.wait();
-                })
-            });
-        }
+    fn on_deselect(&mut self, _: &Deselect, _: &mut Window, cx: &mut Context<Self>) {
+        self.sel.clear();
+        cx.notify();
+    }
+    fn on_up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(0, -1, false, cx);
+    }
+    fn on_down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(0, 1, false, cx);
+    }
+    fn on_left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(-1, 0, false, cx);
+    }
+    fn on_right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(1, 0, false, cx);
+    }
+    fn on_select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(0, -1, true, cx);
+    }
+    fn on_select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(0, 1, true, cx);
+    }
+    fn on_select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(-1, 0, true, cx);
+    }
+    fn on_select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(1, 0, true, cx);
+    }
+    fn on_close(&mut self, _: &Close, window: &mut Window, _: &mut Context<Self>) {
+        window.remove_window();
     }
 
-    fn traffic_lights(&self, window: &Window) -> impl IntoElement {
-        let active = window.is_window_active();
-        let light = |id: &'static str, color: u32| {
-            div()
-                .id(id)
-                .size(px(12.))
-                .rounded_full()
-                .bg(if active { rgb(color) } else { rgba(0xffffff26) })
-                .border_1()
-                .border_color(rgba(0x0000001f))
+    /// Type-to-select: letters typed within a second of each other pick the first name that
+    /// starts with them.
+    fn on_key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let m = ev.keystroke.modifiers;
+        if m.control || m.alt || m.platform {
+            return;
+        }
+        let Some(ch) = ev.keystroke.key_char.as_deref().filter(|c| c.chars().all(|c| !c.is_control() && c != ' ')) else {
+            return;
         };
-        div()
-            .flex()
-            .gap(px(8.))
-            .child(light("close", 0xff5f57).on_click(|_, window, _| window.remove_window()))
-            .child(light("min", 0xfebc2e).on_click(|_, window, _| window.minimize_window()))
-            .child(light("zoom", 0x28c840).on_click(|_, window, _| window.zoom_window()))
-    }
-
-    fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut list = div().flex().flex_col().gap(px(1.)).px(px(10.));
-        let mut last_section = "";
-        for (i, place) in self.places.iter().enumerate() {
-            if place.section != last_section {
-                last_section = place.section;
-                list = list.child(
-                    div()
-                        .pt(px(if i == 0 { 4. } else { 14. }))
-                        .pb(px(4.))
-                        .px(px(8.))
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT_DIM))
-                        .child(place.section),
-                );
-            }
-            let current = place.path == self.dir;
-            let path = place.path.clone();
-            list = list.child(
-                div()
-                    .id(("place", i))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(28.))
-                    .px(px(8.))
-                    .rounded(px(8.))
-                    .text_size(px(13.))
-                    .text_color(rgb(TEXT))
-                    .when(current, |d| d.bg(rgba(0xffffff1a)))
-                    .when(!current, |d| d.hover(|s| s.bg(rgba(0xffffff0d))))
-                    .child(icons::themed(place.icon, 16).map_or_else(
-                        || div().size(px(16.)).into_any_element(),
-                        |p| img(p).size(px(16.)).into_any_element(),
-                    ))
-                    .child(place.name.clone())
-                    .on_click(cx.listener(move |this, _, _, cx| this.go(path.clone(), cx))),
-            );
+        if self.typeahead.1.elapsed() > Duration::from_secs(1) {
+            self.typeahead.0.clear();
         }
-        div()
-            .flex()
-            .flex_col()
-            .w(px(SIDEBAR_W))
-            .h_full()
-            .bg(rgb(SIDEBAR_BG))
-            .rounded(px(SIDEBAR_RADIUS))
-            .border_1()
-            .border_color(rgba(HAIRLINE))
-            .child(
-                div()
-                    .id("sidebar-top")
-                    .h(px(52.))
-                    .flex()
-                    .items_center()
-                    .px(px(18.))
-                    .child(self.traffic_lights(window))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
-            )
-            .child(list)
-    }
-
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let title: SharedString = self
-            .dir
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "/".into())
-            .into();
-        let nav = |id: &'static str, glyph: &'static str, enabled: bool| {
-            div()
-                .id(id)
-                .w(px(28.))
-                .h(px(28.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(7.))
-                .text_size(px(17.))
-                .text_color(if enabled { rgb(TEXT) } else { rgba(0xf5f5f740) })
-                .when(enabled, |d| d.hover(|s| s.bg(rgba(0xffffff12))))
-                .child(glyph)
-        };
-        let count = format!("{} items", self.entries.len());
-        div()
-            .id("toolbar")
-            .h(px(52.))
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .px(px(12.))
-            .on_mouse_down(MouseButton::Left, |e, window, _| {
-                if e.click_count == 2 {
-                    window.titlebar_double_click();
-                } else {
-                    window.start_window_move();
-                }
-            })
-            .child(nav("back", "‹", !self.back.is_empty()).on_click(cx.listener(Self::go_back)))
-            .child(nav("fwd", "›", !self.forward.is_empty()).on_click(cx.listener(Self::go_forward)))
-            .child(
-                div()
-                    .pl(px(6.))
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(TEXT))
-                    .child(title),
-            )
-            .child(div().flex_1())
-            .child(div().text_size(px(12.)).text_color(rgb(TEXT_DIM)).child(count))
-            .child(
-                div()
-                    .id("hidden")
-                    .ml(px(10.))
-                    .px(px(10.))
-                    .h(px(26.))
-                    .flex()
-                    .items_center()
-                    .rounded_full()
-                    .text_size(px(12.))
-                    .text_color(rgb(TEXT))
-                    .bg(if self.show_hidden { rgba(0x0a84ffcc) } else { rgba(0xffffff12) })
-                    .hover(|s| s.bg(rgba(0xffffff1f)))
-                    .child("Hidden")
-                    .on_click(cx.listener(Self::toggle_hidden)),
-            )
-    }
-
-    fn grid(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut grid = div().flex().flex_wrap().gap(px(6.)).p(px(14.));
-        for (i, e) in self.entries.iter().enumerate() {
-            let selected = self.selected == Some(i);
-            let icon = icons::for_entry(e, 64);
-            grid = grid.child(
-                div()
-                    .id(("entry", i))
-                    .w(px(TILE_W))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(4.))
-                    .py(px(6.))
-                    .child(
-                        div()
-                            .size(px(72.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(10.))
-                            .when(selected, |d| d.bg(rgba(0xffffff1a)))
-                            .child(icon.map_or_else(
-                                || div().size(px(56.)).rounded(px(8.)).bg(rgba(0xffffff14)).into_any_element(),
-                                |p| img(p).size(px(60.)).into_any_element(),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(TILE_W - 8.))
-                            .px(px(5.))
-                            .rounded(px(5.))
-                            .text_size(px(12.))
-                            .text_center()
-                            .line_clamp(2)
-                            .text_color(rgb(TEXT))
-                            .when(selected, |d| d.bg(rgb(ACCENT)))
-                            .child(e.name.clone()),
-                    )
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                        if ev.click_count() >= 2 {
-                            this.activate(i, cx);
-                        } else {
-                            this.selected = Some(i);
-                            cx.notify();
-                        }
-                    })),
-            );
+        self.typeahead.0.push_str(&ch.to_lowercase());
+        self.typeahead.1 = Instant::now();
+        let prefix = self.typeahead.0.clone();
+        if let Some(i) = self.entries.iter().position(|e| e.name.to_lowercase().starts_with(&prefix)) {
+            self.sel.only(i);
+            self.reveal(i);
+            cx.notify();
         }
-        div().id("grid").flex_1().overflow_y_scroll().child(grid)
     }
 }
 
-impl Render for Files {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .flex()
-            .bg(rgb(WINDOW_BG))
-            .text_color(Hsla::from(rgb(TEXT)))
-            .font_family("Inter")
-            .p(px(INSET))
-            .gap(px(INSET))
-            .child(self.sidebar(window, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .mt(px(-INSET))
-                    .child(self.toolbar(cx))
-                    .child(self.grid(cx)),
-            )
+pub fn spawn_detached(program: &str, arg: &std::path::Path) {
+    if let Ok(mut c) = std::process::Command::new(program).arg(arg).spawn() {
+        std::thread::spawn(move || {
+            let _ = c.wait();
+        });
     }
+}
+
+fn bind_keys(cx: &mut App) {
+    let c = Some("Files");
+    cx.bind_keys([
+        KeyBinding::new("enter", Open, c),
+        KeyBinding::new("ctrl-o", Open, c),
+        KeyBinding::new("alt-down", Open, c),
+        KeyBinding::new("backspace", Parent, c),
+        KeyBinding::new("alt-up", Parent, c),
+        KeyBinding::new("alt-left", Back, c),
+        KeyBinding::new("ctrl-[", Back, c),
+        KeyBinding::new("alt-right", Forward, c),
+        KeyBinding::new("ctrl-]", Forward, c),
+        KeyBinding::new("ctrl-h", ToggleHidden, c),
+        KeyBinding::new("ctrl-1", IconView, c),
+        KeyBinding::new("ctrl-2", ListView, c),
+        KeyBinding::new("ctrl-a", SelectAll, c),
+        KeyBinding::new("escape", Deselect, c),
+        KeyBinding::new("up", Up, c),
+        KeyBinding::new("down", Down, c),
+        KeyBinding::new("left", Left, c),
+        KeyBinding::new("right", Right, c),
+        KeyBinding::new("shift-up", SelectUp, c),
+        KeyBinding::new("shift-down", SelectDown, c),
+        KeyBinding::new("shift-left", SelectLeft, c),
+        KeyBinding::new("shift-right", SelectRight, c),
+        KeyBinding::new("ctrl-w", Close, c),
+        KeyBinding::new("ctrl-q", Quit, None),
+    ]);
 }
 
 fn main() {
     let start = std::env::args()
         .nth(1)
-        .map(PathBuf::from)
+        .map(|a| PathBuf::from(a.strip_prefix("file://").unwrap_or(&a)))
+        .filter(|p| p.is_dir())
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("/"));
-    gpui_platform::application().run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(980.), px(620.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_decorations: Some(WindowDecorations::Client),
-                app_id: Some("dev.lumen.Files".into()),
-                ..Default::default()
-            },
-            move |_, cx| cx.new(|_| Files::new(start.clone())),
-        )
+    lumen_ui::app::application().run(move |cx: &mut App| {
+        bind_keys(cx);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        let options = lumen_ui::app::window_options("dev.lumen.Files", 1000., 640., cx);
+        cx.open_window(options, move |window, cx| {
+            cx.new(|cx| {
+                let f = Files::new(start.clone(), cx);
+                window.focus(&f.focus, cx);
+                f
+            })
+        })
         .detach();
         cx.activate(true);
     });

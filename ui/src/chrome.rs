@@ -1,0 +1,147 @@
+//! The window frame every app shares:
+//!
+//! ```text
+//! window_root ─┬─ sidebar_pane (traffic lights, sidebar_section / sidebar_item …)
+//!              └─ main_column ─┬─ toolbar
+//!                              ├─ (content)
+//!                              └─ status_bar
+//! ```
+
+use crate::{controls::symbol, theme::*};
+use gpui::{div, prelude::*, px, rgb, rgba, Div, FontWeight, Hsla, MouseButton, SharedString, Stateful, Window};
+
+/// The window's root: solid background, the inset around the sidebar pane, the app font.
+/// Add key context, focus and actions on it, then the sidebar pane and the main column.
+pub fn window_root() -> Div {
+    div()
+        .size_full()
+        .flex()
+        .bg(rgb(WINDOW_BG))
+        .text_color(Hsla::from(rgb(TEXT)))
+        .font_family(FONT)
+        .p(px(INSET))
+        .gap(px(INSET))
+}
+
+/// The column right of the sidebar: reaches the window's top and bottom edges.
+pub fn main_column() -> Div {
+    div().flex_1().min_w_0().h_full().flex().flex_col().mt(px(-INSET)).mb(px(-INSET))
+}
+
+/// Close, minimise, zoom.
+pub fn traffic_lights(window: &Window) -> Div {
+    let active = window.is_window_active();
+    let light = |id: &'static str, color: u32| {
+        div()
+            .id(id)
+            .size(px(12.))
+            .rounded_full()
+            .bg(if active { rgb(color) } else { rgba(0xffffff26) })
+            .border_1()
+            .border_color(rgba(0x0000001f))
+    };
+    div()
+        .flex()
+        .gap(px(8.))
+        .child(light("close", 0xff5f57).on_click(|_, window, _| window.remove_window()))
+        .child(light("min", 0xfebc2e).on_click(|_, window, _| window.minimize_window()))
+        .child(light("zoom", 0x28c840).on_click(|_, window, _| window.zoom_window()))
+}
+
+/// The floating sidebar pane with the traffic lights on top (a window drag area).
+/// Add sections and items as children.
+pub fn sidebar_pane(window: &Window) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .w(px(SIDEBAR_W))
+        .h_full()
+        .bg(rgb(SIDEBAR_BG))
+        .rounded(px(PANE_RADIUS))
+        .border_1()
+        .border_color(rgba(HAIRLINE))
+        .child(
+            div()
+                .id("sidebar-top")
+                .flex_none()
+                .h(px(TOOLBAR_H))
+                .flex()
+                .items_center()
+                .px(px(18.))
+                .child(traffic_lights(window))
+                .on_mouse_down(MouseButton::Left, move_or_zoom),
+        )
+}
+
+/// A dim heading over a group of sidebar items.
+pub fn sidebar_section(label: impl Into<SharedString>, first: bool) -> Div {
+    div()
+        .pt(px(if first { 4. } else { 14. }))
+        .pb(px(4.))
+        .px(px(18.))
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(TEXT_DIM))
+        .child(label.into())
+}
+
+/// A sidebar row: accent-tinted symbol and label; `current` highlights it.
+pub fn sidebar_item(id: impl Into<gpui::ElementId>, symbol_name: &str, label: impl Into<SharedString>, current: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .h(px(28.))
+        .mx(px(10.))
+        .px(px(8.))
+        .rounded(px(8.))
+        .text_size(px(13.))
+        .text_color(rgb(TEXT))
+        .when(current, |d| d.bg(rgba(0xffffff1a)))
+        .when(!current, |d| d.hover(|s| s.bg(rgba(HOVER))))
+        .child(symbol(symbol_name, 16., ACCENT))
+        .child(label.into())
+}
+
+/// The toolbar row: a window drag area (double-click zooms). Add capsules, title, spacers.
+pub fn toolbar() -> Stateful<Div> {
+    div()
+        .id("toolbar")
+        .flex_none()
+        .h(px(TOOLBAR_H))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .px(px(10.))
+        .on_mouse_down(MouseButton::Left, move_or_zoom)
+}
+
+/// The toolbar's bold title.
+pub fn title(text: impl Into<SharedString>) -> Div {
+    div().text_size(px(15.)).font_weight(FontWeight::BOLD).text_color(rgb(TEXT)).child(text.into())
+}
+
+/// The bar along the bottom (path bar, counts) with a hairline over it.
+pub fn status_bar() -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .h(px(STATUS_H))
+        .px(px(10.))
+        .gap(px(12.))
+        .border_t_1()
+        .border_color(rgba(HAIRLINE))
+        .text_size(px(11.))
+        .text_color(rgb(TEXT_DIM))
+}
+
+fn move_or_zoom(e: &gpui::MouseDownEvent, window: &mut Window, _: &mut gpui::App) {
+    if e.click_count == 2 {
+        window.titlebar_double_click();
+    } else {
+        window.start_window_move();
+    }
+}

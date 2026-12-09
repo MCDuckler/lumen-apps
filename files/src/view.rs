@@ -1,0 +1,290 @@
+//! Drawing Files with lumen-ui: sidebar places, toolbar, icon grid / list (both virtualized),
+//! path bar.
+
+use crate::{
+    icons,
+    model::{self, SortKey},
+    Files, ViewMode,
+};
+use gpui::{div, prelude::*, px, rgb, rgba, uniform_list, AnyElement, Context, SharedString, Window};
+use lumen_ui::{
+    chrome,
+    controls::{capsule, capsule_button, icon, placeholder},
+    list,
+    theme::*,
+};
+use std::path::PathBuf;
+
+const GRID_PAD: f32 = 14.;
+const TILE_W: f32 = 104.;
+const TILE_H: f32 = 112.;
+const COL_DATE: f32 = 170.;
+const COL_SIZE: f32 = 90.;
+const COL_KIND: f32 = 130.;
+
+impl Files {
+    fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut pane = chrome::sidebar_pane(window);
+        let mut last_section = "";
+        for (i, place) in self.places.iter().enumerate() {
+            if place.section != last_section {
+                last_section = place.section;
+                pane = pane.child(chrome::sidebar_section(place.section, i == 0));
+            }
+            let path = place.path.clone();
+            pane = pane.child(
+                chrome::sidebar_item(("place", i), place.icon, place.name.clone(), place.path == self.dir)
+                    .on_click(cx.listener(move |this, _, _, cx| this.go(path.clone(), cx))),
+            );
+        }
+        pane
+    }
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let icons_on = self.mode == ViewMode::Icons;
+        chrome::toolbar()
+            .child(
+                capsule()
+                    .child(
+                        capsule_button("back", "go-previous", !self.back.is_empty(), false)
+                            .on_click(cx.listener(|this, _, w, cx| this.on_back(&crate::Back, w, cx))),
+                    )
+                    .child(
+                        capsule_button("fwd", "go-next", !self.forward.is_empty(), false)
+                            .on_click(cx.listener(|this, _, w, cx| this.on_forward(&crate::Forward, w, cx))),
+                    ),
+            )
+            .child(chrome::title(folder_name(&self.dir)))
+            .child(div().flex_1())
+            .child(
+                capsule()
+                    .child(
+                        capsule_button("icons", "view-grid", true, icons_on)
+                            .on_click(cx.listener(|this, _, _, cx| this.set_mode(ViewMode::Icons, cx))),
+                    )
+                    .child(
+                        capsule_button("list", "view-list", true, !icons_on)
+                            .on_click(cx.listener(|this, _, _, cx| this.set_mode(ViewMode::List, cx))),
+                    ),
+            )
+    }
+
+    fn tile(&self, i: usize, active: bool, cx: &mut Context<Self>) -> AnyElement {
+        let e = &self.entries[i];
+        let selected = self.sel.contains(i);
+        div()
+            .id(("tile", i))
+            .w(px(TILE_W))
+            .h(px(TILE_H))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(4.))
+            .pt(px(6.))
+            .child(
+                div()
+                    .size(px(72.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(10.))
+                    .when(selected, |d| d.bg(rgba(0xffffff1a)))
+                    .child(icon(icons::for_entry(e, 64), 60.)),
+            )
+            .child(
+                div()
+                    .max_w(px(TILE_W - 6.))
+                    .px(px(5.))
+                    .rounded(px(5.))
+                    .text_size(px(12.))
+                    .text_center()
+                    .line_clamp(2)
+                    .text_color(rgb(TEXT))
+                    .when(selected, |d| d.bg(rgb(if active { ACCENT } else { SEL_INACTIVE })))
+                    .when(e.is_link, |d| d.italic())
+                    .child(e.name.clone()),
+            )
+            .on_click(cx.listener(move |this, ev, _, cx| {
+                cx.stop_propagation();
+                this.click(i, ev, cx);
+            }))
+            .into_any_element()
+    }
+
+    fn icon_view(&self, cols: usize, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self.entries.len().div_ceil(cols);
+        uniform_list(
+            "grid",
+            rows,
+            cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
+                let active = window.is_window_active();
+                range
+                    .map(|r| {
+                        let mut row = div().flex().px(px(GRID_PAD));
+                        for i in r * cols..((r + 1) * cols).min(this.entries.len()) {
+                            row = row.child(this.tile(i, active, cx));
+                        }
+                        row.into_any_element()
+                    })
+                    .collect()
+            }),
+        )
+        .track_scroll(&self.scroll)
+        .size_full()
+        .pt(px(4.))
+        .into_any_element()
+    }
+
+    fn list_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sorted = |key| (self.sort.key == key).then_some(self.sort.ascending);
+        list::header()
+            .child(list::header_cell("h-name", "Name", sorted(SortKey::Name)).flex_1().pl(px(32.)).on_click(cx.listener(|t, _, _, cx| t.set_sort(SortKey::Name, cx))))
+            .child(list::header_cell("h-date", "Date Modified", sorted(SortKey::Modified)).w(px(COL_DATE)).on_click(cx.listener(|t, _, _, cx| t.set_sort(SortKey::Modified, cx))))
+            .child(list::header_cell("h-size", "Size", sorted(SortKey::Size)).w(px(COL_SIZE)).justify_end().on_click(cx.listener(|t, _, _, cx| t.set_sort(SortKey::Size, cx))))
+            .child(list::header_cell("h-kind", "Kind", sorted(SortKey::Kind)).w(px(COL_KIND)).pl(px(16.)).on_click(cx.listener(|t, _, _, cx| t.set_sort(SortKey::Kind, cx))))
+    }
+
+    fn list_row(&self, i: usize, active: bool, cx: &mut Context<Self>) -> AnyElement {
+        let e = &self.entries[i];
+        let selected = self.sel.contains(i);
+        list::row(("row", i), selected, active, i % 2 == 1)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .child(icon(icons::for_entry(e, 16), 16.))
+                    .child(div().truncate().when(e.is_link, |d| d.italic()).child(e.name.clone())),
+            )
+            .child(list::cell(COL_DATE, selected).child(model::human_date(e.modified)))
+            .child(list::cell(COL_SIZE, selected).flex().justify_end().child(if e.is_dir { "--".to_string() } else { model::human_size(e.size) }))
+            .child(list::cell(COL_KIND, selected).pl(px(16.)).child(model::kind(e)))
+            .on_click(cx.listener(move |this, ev, _, cx| {
+                cx.stop_propagation();
+                this.click(i, ev, cx);
+            }))
+            .into_any_element()
+    }
+
+    fn list_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(self.list_header(cx))
+            .child(
+                uniform_list(
+                    "list",
+                    self.entries.len(),
+                    cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
+                        let active = window.is_window_active();
+                        range.map(|i| this.list_row(i, active, cx)).collect()
+                    }),
+                )
+                .track_scroll(&self.scroll)
+                .flex_1()
+                .px(px(10.))
+                .pt(px(2.)),
+            )
+            .into_any_element()
+    }
+
+    fn path_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut crumbs = div().flex_1().flex().items_center().gap(px(2.)).min_w_0().overflow_hidden();
+        let parts: Vec<PathBuf> = self.dir.ancestors().map(PathBuf::from).collect::<Vec<_>>().into_iter().rev().collect();
+        let last = parts.len().saturating_sub(1);
+        for (n, p) in parts.into_iter().enumerate() {
+            if n > 0 {
+                crumbs = crumbs.child(div().text_color(rgb(TEXT_DISABLED)).child("›"));
+            }
+            let name: SharedString = folder_name(&p).into();
+            crumbs = crumbs.child(
+                div()
+                    .id(("crumb", n))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .px(px(4.))
+                    .rounded(px(4.))
+                    .text_color(rgb(if n == last { TEXT } else { TEXT_DIM }))
+                    .hover(|s| s.bg(rgba(HOVER)))
+                    .child(icon(lumen_ui::icons::themed_path(if n == 0 { "drive-harddisk" } else { "folder" }, 16), 14.))
+                    .child(name)
+                    .on_click(cx.listener(move |this, _, _, cx| this.go(p.clone(), cx))),
+            );
+        }
+        let n = self.entries.len();
+        let status = match self.sel.len() {
+            0 => format!("{n} item{}", if n == 1 { "" } else { "s" }),
+            s => format!("{s} of {n} selected"),
+        };
+        chrome::status_bar().child(crumbs).child(div().flex_none().child(status))
+    }
+}
+
+pub fn folder_name(p: &std::path::Path) -> String {
+    if dirs::home_dir().as_deref() == Some(p) {
+        return std::env::var("USER").unwrap_or_else(|_| "Home".into());
+    }
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Computer".into())
+}
+
+impl Render for Files {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content_w = f32::from(window.viewport_size().width) - INSET * 3. - SIDEBAR_W - GRID_PAD * 2.;
+        self.cols = ((content_w / TILE_W).floor() as usize).max(1);
+        let content = if let Some(err) = &self.error {
+            placeholder(format!("Can't open this folder: {err}"))
+        } else if self.entries.is_empty() {
+            placeholder(if self.loading.is_some() { "" } else { "Folder is empty" })
+        } else {
+            match self.mode {
+                ViewMode::Icons => self.icon_view(self.cols, cx),
+                ViewMode::List => self.list_view(cx),
+            }
+        };
+        chrome::window_root()
+            .key_context("Files")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::on_open))
+            .on_action(cx.listener(Self::on_parent))
+            .on_action(cx.listener(Self::on_back))
+            .on_action(cx.listener(Self::on_forward))
+            .on_action(cx.listener(Self::on_toggle_hidden))
+            .on_action(cx.listener(Self::on_icon_view))
+            .on_action(cx.listener(Self::on_list_view))
+            .on_action(cx.listener(Self::on_select_all))
+            .on_action(cx.listener(Self::on_deselect))
+            .on_action(cx.listener(Self::on_up))
+            .on_action(cx.listener(Self::on_down))
+            .on_action(cx.listener(Self::on_left))
+            .on_action(cx.listener(Self::on_right))
+            .on_action(cx.listener(Self::on_select_up))
+            .on_action(cx.listener(Self::on_select_down))
+            .on_action(cx.listener(Self::on_select_left))
+            .on_action(cx.listener(Self::on_select_right))
+            .on_action(cx.listener(Self::on_close))
+            .on_key_down(cx.listener(Self::on_key_down))
+            .child(self.sidebar(window, cx))
+            .child(
+                chrome::main_column()
+                    .child(self.toolbar(cx))
+                    .child(
+                        div()
+                            .id("content")
+                            .flex_1()
+                            .min_h_0()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sel.clear();
+                                cx.notify();
+                            }))
+                            .child(content),
+                    )
+                    .child(self.path_bar(cx)),
+            )
+            .child(lumen_ui::glass::layer())
+    }
+}
