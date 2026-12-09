@@ -70,7 +70,7 @@ pub fn sidebar_pane(window: &Window) -> Div {
                 .items_center()
                 .px(px(18.))
                 .child(traffic_lights(window))
-                .on_mouse_down(MouseButton::Left, move_or_zoom),
+                .drag_area(),
         )
 }
 
@@ -115,7 +115,7 @@ pub fn toolbar() -> Stateful<Div> {
         .items_center()
         .gap(px(10.))
         .px(px(10.))
-        .on_mouse_down(MouseButton::Left, move_or_zoom)
+        .drag_area()
 }
 
 /// The toolbar's bold title.
@@ -138,13 +138,39 @@ pub fn status_bar() -> Div {
         .text_color(rgb(TEXT_DIM))
 }
 
-fn move_or_zoom(e: &gpui::MouseDownEvent, window: &mut Window, _: &mut gpui::App) {
-    if e.click_count == 2 {
-        window.titlebar_double_click();
-    } else {
-        window.start_window_move();
+thread_local! {
+    /// Where a press in a drag area went down, until it moves far enough to drag the window.
+    static PENDING_MOVE: std::cell::Cell<Option<gpui::Point<gpui::Pixels>>> = const { std::cell::Cell::new(None) };
+}
+
+/// A window drag area (toolbar, sidebar top): double-click zooms; pressing and moving 4 px
+/// moves the window. Starting the move on the press itself (as before) handed the pointer to
+/// the compositor's move at once, so a button inside the area never got its release and took
+/// a second click.
+pub trait DragArea: InteractiveElement + Sized {
+    fn drag_area(self) -> Self {
+        self.on_mouse_down(MouseButton::Left, |e: &gpui::MouseDownEvent, window: &mut Window, _| {
+            if e.click_count == 2 {
+                PENDING_MOVE.set(None);
+                window.titlebar_double_click();
+            } else {
+                PENDING_MOVE.set(Some(e.position));
+            }
+        })
+        .on_mouse_move(|e: &gpui::MouseMoveEvent, window: &mut Window, _| {
+            let Some(at) = PENDING_MOVE.get() else { return };
+            if e.pressed_button != Some(MouseButton::Left) {
+                PENDING_MOVE.set(None);
+            } else if (f32::from(e.position.x - at.x)).hypot(f32::from(e.position.y - at.y)) > 4.0 {
+                PENDING_MOVE.set(None);
+                window.start_window_move();
+            }
+        })
+        .on_mouse_up(MouseButton::Left, |_, _, _| PENDING_MOVE.set(None))
     }
 }
+
+impl<E: InteractiveElement> DragArea for E {}
 
 /// Tahoe's scroll edge: the strip over scrolling content holding the toolbar (and a list's
 /// column header), fading the content out under it so controls stay legible; what scrolls by
