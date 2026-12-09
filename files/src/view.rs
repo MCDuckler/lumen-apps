@@ -2,11 +2,11 @@
 //! path bar.
 
 use crate::{
-    icons,
+    dnd, icons,
     model::{self, SortKey},
     Files, ViewMode,
 };
-use gpui::{div, img, prelude::*, ObjectFit, px, rgb, rgba, uniform_list, AnyElement, Context, MouseButton, MouseDownEvent, SharedString, Window};
+use gpui::{div, img, prelude::*, ExternalPaths, ObjectFit, px, rgb, rgba, uniform_list, AnyElement, Context, MouseButton, MouseDownEvent, SharedString, Window};
 use lumen_ui::{
     chrome,
     controls::{capsule, capsule_button, icon, placeholder, symbol},
@@ -52,6 +52,7 @@ impl Files {
                                 })),
                         )
                     })
+                    .when_some(place.path.clone(), |d, target| drop_target(d, target, cx))
                     .on_click(cx.listener(move |this, _, _, cx| this.open_place(i, cx))),
             );
         }
@@ -137,8 +138,11 @@ impl Files {
     fn tile(&self, i: usize, thumb: Option<std::path::PathBuf>, active: bool, cx: &mut Context<Self>) -> AnyElement {
         let e = &self.entries[i];
         let selected = self.sel.contains(i);
+        let folder = e.is_dir.then(|| e.path.clone());
         div()
             .id(("tile", i))
+            .on_drag(dnd::Dragged::new(cx.weak_entity(), i), |d, at, w, cx| d.start(at, w, cx))
+            .when_some(folder, |d, target| drop_target(d, target, cx))
             .w(px(TILE_W))
             .h(px(TILE_H))
             .flex()
@@ -223,7 +227,10 @@ impl Files {
     fn list_row(&self, i: usize, thumb: Option<std::path::PathBuf>, active: bool, cx: &mut Context<Self>) -> AnyElement {
         let e = &self.entries[i];
         let selected = self.sel.contains(i);
+        let folder = e.is_dir.then(|| e.path.clone());
         list::row(("row", i), selected, active, i % 2 == 1)
+            .on_drag(dnd::Dragged::new(cx.weak_entity(), i), |d, at, w, cx| d.start(at, w, cx))
+            .when_some(folder, |d, target| drop_target(d, target, cx))
             .child(
                 div()
                     .flex_1()
@@ -417,6 +424,14 @@ impl Render for Files {
                                 div()
                                     .id("content")
                                     .size_full()
+                                    .when(!self.searching() && !self.in_trash(), |d| {
+                                        let here = self.dir.clone();
+                                        d.on_drop(cx.listener({
+                                            let here = here.clone();
+                                            move |this, d: &dnd::Dragged, window, cx| this.on_drop_internal(here.clone(), d, window, cx)
+                                        }))
+                                        .on_drop(cx.listener(move |this, d: &ExternalPaths, _, cx| this.on_drop_external(here.clone(), d, cx)))
+                                    })
                                     .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                                         this.context_menu(None, ev.position, window, cx);
                                     }))
@@ -549,6 +564,26 @@ impl Files {
                 .into_any_element(),
         )
     }
+}
+
+/// Makes an element take drops for folder `target`: highlighted while something that can go
+/// there hovers, moving (Ctrl: copying) it there on release. Stops the drop reaching the view
+/// behind (which would drop into the open folder).
+fn drop_target(d: gpui::Stateful<gpui::Div>, target: PathBuf, cx: &mut Context<Files>) -> gpui::Stateful<gpui::Div> {
+    let t1 = target.clone();
+    let t2 = target.clone();
+    let t3 = target;
+    d.can_drop(move |v, _, _| dnd::is_target(&t1, v))
+        .drag_over::<dnd::Dragged>(|s, _, _, _| s.bg(rgba(0x0a84ff59)))
+        .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(rgba(0x0a84ff59)))
+        .on_drop(cx.listener(move |this, d: &dnd::Dragged, window, cx| {
+            cx.stop_propagation();
+            this.on_drop_internal(t2.clone(), d, window, cx);
+        }))
+        .on_drop(cx.listener(move |this, d: &ExternalPaths, _, cx| {
+            cx.stop_propagation();
+            this.on_drop_external(t3.clone(), d, cx);
+        }))
 }
 
 /// A tile's name as Finder sets it: two lines at most, long names shortened in the middle

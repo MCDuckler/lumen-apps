@@ -450,3 +450,19 @@ mod tests {
         assert_eq!(names, ["z", "a", "b"]);
     }
 }
+
+#[cfg(test)]
+mod bench {
+    #[test]
+    #[ignore]
+    fn big_folder() {
+        let dir = std::path::PathBuf::from(std::env::var("BIG").unwrap());
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            let mut v = super::list(&dir, false).unwrap();
+            let l = t.elapsed();
+            super::sort(&mut v, super::Sort::default());
+            eprintln!("list {:?} sort {:?} ({} entries)", l, t.elapsed() - l, v.len());
+        }
+    }
+}

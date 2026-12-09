@@ -3,6 +3,7 @@
 //! The look and window frame come from lumen-ui, shared by all Lumen apps.
 //! Plan: ../plans/files.md.
 
+mod dnd;
 mod icons;
 mod model;
 mod quicklook;
@@ -187,6 +188,7 @@ impl Files {
             self.goto = None;
             self.save_settings();
         }
+        let started = Instant::now();
         self.loading = Some(cx.spawn(async move |this, cx| {
             let listing = cx
                 .background_executor()
@@ -215,6 +217,9 @@ impl Files {
                         this.entries.clear();
                         this.error = Some(e.to_string());
                     }
+                }
+                if std::env::var_os("LUMEN_FILES_TRACE").is_some() {
+                    eprintln!("lumen-files: listed {} entries in {:?}", this.entries.len(), started.elapsed());
                 }
                 this.sel.clear();
                 let made = std::mem::take(&mut this.pending_select);
@@ -1133,7 +1138,7 @@ pub fn expand_path(text: &str, base: &std::path::Path) -> PathBuf {
     out
 }
 
-fn plural(n: usize) -> &'static str {
+pub fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
