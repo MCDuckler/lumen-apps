@@ -1228,12 +1228,14 @@ fn main() {
     let (w, h) = saved.size;
     lumen_ui::app::application().run(move |cx: &mut App| {
         bind_keys(cx);
+        lumen_ui::app::init(cx);
         lumen_ui::input::bind_keys(cx);
         lumen_ui::menu::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         let options = lumen_ui::app::window_options("dev.lumen.Files", w, h, cx);
         cx.open_window(options, move |window, cx| {
             cx.new(|cx| {
+                lumen_ui::app::watch_appearance(window);
                 let f = Files::new(start.clone(), select.clone(), cx);
                 window.focus(&f.focus, cx);
                 cx.observe_window_bounds(window, |this: &mut Files, window, cx| {

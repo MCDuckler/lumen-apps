@@ -16,8 +16,8 @@ pub fn window_root() -> Div {
     div()
         .size_full()
         .flex()
-        .bg(rgb(WINDOW_BG))
-        .text_color(Hsla::from(rgb(TEXT)))
+        .bg(rgb(pal().window_bg))
+        .text_color(Hsla::from(rgb(pal().text)))
         .font_family(FONT)
         .p(px(INSET))
         .gap(px(INSET))
@@ -28,15 +28,20 @@ pub fn main_column() -> Div {
     div().flex_1().min_w_0().h_full().flex().flex_col().mt(px(-INSET)).mb(px(-INSET))
 }
 
-/// Close, minimise, zoom.
+/// Close, minimise, zoom: macOS's traffic lights (Linux, macOS). On Windows the window's
+/// controls are Windows' own caption buttons at the toolbar's end ([`caption_buttons`]), so
+/// this is empty there.
 pub fn traffic_lights(window: &Window) -> Div {
+    if cfg!(target_os = "windows") {
+        return div();
+    }
     let active = window.is_window_active();
     let light = |id: &'static str, color: u32| {
         div()
             .id(id)
             .size(px(12.))
             .rounded_full()
-            .bg(if active { rgb(color) } else { rgba(0xffffff26) })
+            .bg(if active { rgb(color) } else { rgba(pal().light_off) })
             .border_1()
             .border_color(rgba(0x0000001f))
     };
@@ -48,6 +53,39 @@ pub fn traffic_lights(window: &Window) -> Div {
         .child(light("zoom", 0x28c840).on_click(|_, window, _| window.zoom_window()))
 }
 
+/// Windows' caption buttons (minimise, maximise/restore, close), for the end of the toolbar.
+/// They are the window's control areas, so Windows 11's snap layouts open over maximise.
+/// Empty elsewhere (traffic lights instead).
+pub fn caption_buttons(window: &Window) -> Div {
+    if !cfg!(target_os = "windows") {
+        return div();
+    }
+    let glyph = |id: &'static str, ch: &'static str, area: gpui::WindowControlArea, close: bool| {
+        div()
+            .id(id)
+            .w(px(46.))
+            .h(px(TOOLBAR_H))
+            .flex()
+            .items_center()
+            .justify_center()
+            .font_family("Segoe MDL2 Assets")
+            .text_size(px(10.))
+            .text_color(rgb(pal().text))
+            .window_control_area(area)
+            .when(close, |d| d.hover(|s| s.bg(rgb(0xc42b1c)).text_color(rgb(0xffffff))))
+            .when(!close, |d| d.hover(|s| s.bg(rgba(pal().hover))))
+            .child(ch)
+    };
+    let max = if window.is_maximized() { "\u{E923}" } else { "\u{E922}" };
+    div()
+        .flex()
+        .flex_none()
+        .mr(px(-10.))
+        .child(glyph("caption-min", "\u{E921}", gpui::WindowControlArea::Min, false).on_click(|_, w, _| w.minimize_window()))
+        .child(glyph("caption-max", max, gpui::WindowControlArea::Max, false).on_click(|_, w, _| w.zoom_window()))
+        .child(glyph("caption-close", "\u{E8BB}", gpui::WindowControlArea::Close, true).on_click(|_, w, _| w.remove_window()))
+}
+
 /// The floating sidebar pane with the traffic lights on top (a window drag area).
 /// Add sections and items as children.
 pub fn sidebar_pane(window: &Window) -> Div {
@@ -57,10 +95,10 @@ pub fn sidebar_pane(window: &Window) -> Div {
         .flex_none()
         .w(px(SIDEBAR_W))
         .h_full()
-        .bg(rgb(SIDEBAR_BG))
+        .bg(rgb(pal().sidebar_bg))
         .rounded(px(PANE_RADIUS))
         .border_1()
-        .border_color(rgba(HAIRLINE))
+        .border_color(rgba(pal().hairline))
         .child(
             div()
                 .id("sidebar-top")
@@ -82,7 +120,7 @@ pub fn sidebar_section(label: impl Into<SharedString>, first: bool) -> Div {
         .px(px(18.))
         .text_size(px(11.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(TEXT_DIM))
+        .text_color(rgb(pal().text_dim))
         .child(label.into())
 }
 
@@ -98,10 +136,10 @@ pub fn sidebar_item(id: impl Into<gpui::ElementId>, symbol_name: &str, label: im
         .px(px(8.))
         .rounded(px(8.))
         .text_size(px(13.))
-        .text_color(rgb(TEXT))
-        .when(current, |d| d.bg(rgba(0xffffff1a)))
-        .when(!current, |d| d.hover(|s| s.bg(rgba(HOVER))))
-        .child(symbol(symbol_name, 16., ACCENT))
+        .text_color(rgb(pal().text))
+        .when(current, |d| d.bg(rgba(pal().selected)))
+        .when(!current, |d| d.hover(|s| s.bg(rgba(pal().hover))))
+        .child(symbol(symbol_name, 16., pal().accent))
         .child(label.into())
 }
 
@@ -120,7 +158,7 @@ pub fn toolbar() -> Stateful<Div> {
 
 /// The toolbar's bold title.
 pub fn title(text: impl Into<SharedString>) -> Div {
-    div().text_size(px(15.)).font_weight(FontWeight::BOLD).text_color(rgb(TEXT)).child(text.into())
+    div().text_size(px(15.)).font_weight(FontWeight::BOLD).text_color(rgb(pal().text)).child(text.into())
 }
 
 /// The bar along the bottom (path bar, counts) with a hairline over it.
@@ -133,9 +171,9 @@ pub fn status_bar() -> Div {
         .px(px(10.))
         .gap(px(12.))
         .border_t_1()
-        .border_color(rgba(HAIRLINE))
+        .border_color(rgba(pal().hairline))
         .text_size(px(11.))
-        .text_color(rgb(TEXT_DIM))
+        .text_color(rgb(pal().text_dim))
 }
 
 thread_local! {
@@ -177,7 +215,7 @@ impl<E: InteractiveElement> DragArea for E {}
 /// still shows faintly, and the toolbar's glass capsules refract it. Put it as an
 /// overlay over content whose top padding is `TOOLBAR_H` (+ what else it holds).
 pub fn scroll_edge() -> Div {
-    let bg = |a: u32| gpui::rgba((WINDOW_BG << 8) | a);
+    let bg = |a: u32| gpui::rgba((pal().window_bg << 8) | a);
     div()
         .absolute()
         .top_0()
@@ -190,7 +228,7 @@ pub fn scroll_edge() -> Div {
 
 /// The soft end of a `scroll_edge`, its last child.
 pub fn scroll_edge_fade() -> Div {
-    let bg = |a: u32| gpui::rgba((WINDOW_BG << 8) | a);
+    let bg = |a: u32| gpui::rgba((pal().window_bg << 8) | a);
     div()
         .absolute()
         .left_0()

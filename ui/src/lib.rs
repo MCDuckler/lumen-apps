@@ -13,11 +13,13 @@
 //! - [`list`]: list rows with Finder selection, column headers.
 //! - [`icons`]: the user's icon theme, and the asset source that serves its files.
 //! - [`app`]: starting an app and opening its window.
+//! - [`fonts`]: the bundled app font (Inter).
 
 pub mod app;
 pub mod chrome;
 pub mod clipboard;
 pub mod controls;
+pub mod fonts;
 pub mod glass;
 pub mod icons;
 pub mod input;

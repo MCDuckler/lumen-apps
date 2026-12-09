@@ -37,15 +37,15 @@ impl Files {
             let current = place.path.as_ref() == Some(&self.dir);
             pane = pane.child(
                 chrome::sidebar_item(("place", i), place.icon, place.name.clone(), current)
-                    .when(!place.path.is_some(), |d| d.text_color(rgb(TEXT_DIM)))
+                    .when(!place.path.is_some(), |d| d.text_color(rgb(pal().text_dim)))
                     .when(place.ejectable, |d| {
                         d.child(div().flex_1()).child(
                             div()
                                 .id(("eject", i))
                                 .p(px(3.))
                                 .rounded_full()
-                                .hover(|s| s.bg(rgba(HOVER)))
-                                .child(lumen_ui::controls::symbol("media-eject", 12., TEXT_DIM))
+                                .hover(|s| s.bg(rgba(pal().hover)))
+                                .child(lumen_ui::controls::symbol("media-eject", 12., pal().text_dim))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.eject_place(i, cx);
@@ -89,8 +89,8 @@ impl Files {
                             .items_center()
                             .rounded_full()
                             .text_size(px(12.))
-                            .text_color(rgb(if self.empty_armed { 0xff6961 } else { TEXT }))
-                            .hover(|s| s.bg(rgba(HOVER)))
+                            .text_color(rgb(if self.empty_armed { pal().danger } else { pal().text }))
+                            .hover(|s| s.bg(rgba(pal().hover)))
                             .child(if self.empty_armed { "Empty Trash? Click again" } else { "Empty Trash" })
                             .on_click(cx.listener(|this, _, _, cx| this.empty_trash_clicked(cx))),
                     ),
@@ -112,7 +112,7 @@ impl Files {
                     // Clear of the glass bezel, which bends what lies in it.
                     .pl(px(14.))
                     .pr(px(10.))
-                    .child(div().flex_none().child(symbol("system-search", 16., if open { TEXT_DIM } else { TEXT })));
+                    .child(div().flex_none().child(symbol("system-search", 16., if open { pal().text_dim } else { pal().text })));
                 if let (Some(s), true) = (&self.search, reveal > 0.) {
                     cap = cap
                         .child(div().flex_1().min_w_0().overflow_hidden().opacity(reveal).child(s.input.clone()))
@@ -122,8 +122,8 @@ impl Files {
                                 .flex_none()
                                 .rounded_full()
                                 .opacity(reveal)
-                                .hover(|d| d.bg(rgba(HOVER)))
-                                .child(symbol("window-close", 12., TEXT_DIM))
+                                .hover(|d| d.bg(rgba(pal().hover)))
+                                .child(symbol("window-close", 12., pal().text_dim))
                                 .on_click(cx.listener(|this, _, _, cx| this.end_search(cx))),
                         );
                 }
@@ -168,7 +168,7 @@ impl Files {
                     .justify_center()
                     .rounded(px(10.))
                     .relative()
-                    .when(selected, |d| d.bg(rgba(0xffffff1a)))
+                    .when(selected, |d| d.bg(rgba(pal().selected)))
                     .child({
                         // Where this icon is: Quick Look grows out of it.
                         let (rects, path) = (self.tile_rects.clone(), e.path.clone());
@@ -189,8 +189,8 @@ impl Files {
                     .text_center()
                     .line_clamp(2)
                     .text_ellipsis()
-                    .text_color(rgb(TEXT))
-                    .when(selected, |d| d.bg(rgb(if active { ACCENT } else { SEL_INACTIVE })))
+                    .text_color(rgb(pal().text))
+                    .when(selected, |d| d.bg(rgb(if active { pal().accent } else { pal().sel_inactive })))
                     .when(e.is_link, |d| d.italic())
                     .child(tile_label(&e.name))
                     .into_any_element(),
@@ -335,7 +335,7 @@ impl Files {
         let last = parts.len().saturating_sub(1);
         for (n, p) in parts.into_iter().enumerate() {
             if n > 0 {
-                crumbs = crumbs.child(div().text_color(rgb(TEXT_DISABLED)).child("›"));
+                crumbs = crumbs.child(div().text_color(rgb(pal().text_disabled)).child("›"));
             }
             let name: SharedString = folder_name(&p).into();
             crumbs = crumbs.child(
@@ -346,8 +346,8 @@ impl Files {
                     .gap(px(4.))
                     .px(px(4.))
                     .rounded(px(4.))
-                    .text_color(rgb(if n == last { TEXT } else { TEXT_DIM }))
-                    .hover(|s| s.bg(rgba(HOVER)))
+                    .text_color(rgb(if n == last { pal().text } else { pal().text_dim }))
+                    .hover(|s| s.bg(rgba(pal().hover)))
                     .child(icon(lumen_ui::icons::themed_path(if n == 0 { "drive-harddisk" } else { "folder" }, 16), 14.))
                     .child(name)
                     .on_click(cx.listener(move |this, _, _, cx| this.go(p.clone(), cx))),
@@ -369,7 +369,7 @@ impl Files {
         };
         chrome::status_bar()
             .child(crumbs)
-            .child(div().flex_none().max_w(px(360.)).truncate().when(warn, |d| d.text_color(rgb(TEXT))).child(status))
+            .child(div().flex_none().max_w(px(360.)).truncate().when(warn, |d| d.text_color(rgb(pal().text))).child(status))
     }
 }
 
@@ -526,12 +526,12 @@ impl Files {
                 .size_full()
                 .overflow_y_scroll()
                 .rounded(px(8.))
-                .bg(rgb(0x1c1c1e))
+                .bg(rgb(pal().field_bg))
                 .p(px(14.))
                 .font_family(FONT_MONO)
                 .text_size(px(12.))
                 .line_height(px(17.))
-                .text_color(rgb(TEXT))
+                .text_color(rgb(pal().text))
                 .child(t.clone())
                 .into_any_element(),
             Some(Preview::Info) => div()
@@ -543,8 +543,8 @@ impl Files {
                 .gap(px(6.))
                 .child(icon(icons::for_entry(e, 128), 128.))
                 .child(div().pt(px(8.)).text_size(px(17.)).font_weight(gpui::FontWeight::SEMIBOLD).child(e.name.clone()))
-                .child(div().text_size(px(12.)).text_color(rgb(TEXT_DIM)).child(meta.clone()))
-                .child(div().text_size(px(12.)).text_color(rgb(TEXT_DIM)).child(format!("Modified {}", model::human_date(e.modified))))
+                .child(div().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(meta.clone()))
+                .child(div().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(format!("Modified {}", model::human_date(e.modified))))
                 .into_any_element(),
         };
         let card = div()
@@ -557,9 +557,9 @@ impl Files {
             .flex()
             .flex_col()
             .rounded(px(lerp(10., PANE_RADIUS)))
-            .bg(rgb(0x2c2c2e))
+            .bg(rgb(pal().popover_bg))
             .border_1()
-            .border_color(rgba(HAIRLINE))
+            .border_color(rgba(pal().hairline))
             .shadow_lg()
             .overflow_hidden()
             .on_click(|_, _, cx| cx.stop_propagation())
@@ -572,9 +572,9 @@ impl Files {
                     .gap(px(10.))
                     .px(px(16.))
                     .border_b_1()
-                    .border_color(rgba(HAIRLINE))
+                    .border_color(rgba(pal().hairline))
                     .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).child(e.name.clone()))
-                    .child(div().flex_none().text_size(px(12.)).text_color(rgb(TEXT_DIM)).child(meta))
+                    .child(div().flex_none().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(meta))
                     .child(
                         div()
                             .id("ql-open")
@@ -584,8 +584,8 @@ impl Files {
                             .flex()
                             .items_center()
                             .rounded_full()
-                            .bg(rgba(CAPSULE))
-                            .hover(|d| d.bg(rgba(PRESSED)))
+                            .bg(rgba(pal().capsule))
+                            .hover(|d| d.bg(rgba(pal().pressed)))
                             .text_size(px(12.))
                             .child(if e.is_dir { "Open" } else { "Open with Default App" })
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -622,8 +622,8 @@ fn drop_target(d: gpui::Stateful<gpui::Div>, target: PathBuf, cx: &mut Context<F
     let t2 = target.clone();
     let t3 = target;
     d.can_drop(move |v, _, _| dnd::is_target(&t1, v))
-        .drag_over::<dnd::Dragged>(|s, _, _, _| s.bg(rgba(0x0a84ff59)))
-        .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(rgba(0x0a84ff59)))
+        .drag_over::<dnd::Dragged>(|s, _, _, _| s.bg(rgba(pal().accent_drop)))
+        .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(rgba(pal().accent_drop)))
         .on_drop(cx.listener(move |this, d: &dnd::Dragged, window, cx| {
             cx.stop_propagation();
             this.on_drop_internal(t2.clone(), d, window, cx);

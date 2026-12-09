@@ -220,7 +220,7 @@ impl Render for Menu {
         let mut list = div().flex().flex_col().p(px(PAD)).opacity(t.clamp(0.0, 1.0));
         for (i, item) in self.items.iter().enumerate() {
             list = list.child(match item {
-                Item::Separator => div().h(px(SEP_H)).flex().items_center().px(px(8.)).child(div().h(px(1.)).w_full().bg(rgba(0xffffff1f))).into_any_element(),
+                Item::Separator => div().h(px(SEP_H)).flex().items_center().px(px(8.)).child(div().h(px(1.)).w_full().bg(rgba(pal().separator))).into_any_element(),
                 Item::Action { label, shortcut, enabled, checked, .. } => {
                     let hot = self.hovered == Some(i) && *enabled;
                     div()
@@ -232,10 +232,10 @@ impl Render for Menu {
                         .gap(px(6.))
                         .rounded(px(7.))
                         .text_size(px(13.))
-                        .text_color(rgb(if *enabled { TEXT } else { TEXT_DISABLED }))
+                        .text_color(rgb(if *enabled { pal().text } else { pal().text_disabled }))
                         .child(div().w(px(12.)).text_size(px(11.)).child(if *checked { "✓" } else { "" }))
                         .child(div().flex_1().child(label.clone()))
-                        .when_some(shortcut.clone(), |d, k| d.child(div().text_color(rgba(if hot { 0xffffffcc } else { 0xf5f5f766 })).child(k)))
+                        .when_some(shortcut.clone(), |d, k| d.child(div().text_color(if hot { rgba(0xffffffcc) } else { rgba((pal().text << 8) | 0x66) }).child(k)))
                         .on_mouse_move(cx.listener(move |this, _, _, cx| {
                             if this.hovered != Some(i) {
                                 this.hovered = Some(i);
@@ -255,7 +255,7 @@ impl Render for Menu {
                 .w(px(w - 2. * PAD))
                 .h(px(ROW_H))
                 .rounded(px(7.))
-                .bg(rgb(ACCENT))
+                .bg(rgb(pal().accent))
                 .opacity(self.hot_a.value.clamp(0.0, 1.0) * t.clamp(0.0, 1.0))
         });
         let panel = div()
@@ -267,7 +267,7 @@ impl Render for Menu {
             .overflow_hidden()
             .rounded(px(RADIUS))
             // A light veil over the glass; the hairline is Lumen's rim.
-            .bg(rgba(if glass::available() { 0x1c1c1e40 } else { 0x2c2c2ef5 }))
+            .bg(rgba(if glass::available() { pal().menu_glass } else { pal().menu_solid }))
             .child(glass::region_of(RADIUS, glass::Material::Slab))
             .children(highlight)
             .child(div().absolute().top_0().left_0().w(px(w)).child(list));

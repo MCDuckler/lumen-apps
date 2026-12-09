@@ -8,6 +8,30 @@ pub fn application() -> Application {
     gpui_platform::application().with_assets(crate::icons::FsAssets)
 }
 
+/// Call first in `Application::run`: the bundled fonts, and the palette following the
+/// system's light or dark (then call [`watch_appearance`] on each window).
+pub fn init(cx: &mut App) {
+    crate::fonts::load(cx);
+    crate::theme::follow_system(cx.window_appearance());
+    // LUMEN_UI_MODE=light|dark|rekordbox pins the palette (tests, screenshots)
+    match std::env::var("LUMEN_UI_MODE").as_deref() {
+        Ok("light") => crate::theme::set_mode(crate::theme::Mode::Light),
+        Ok("dark") => crate::theme::set_mode(crate::theme::Mode::Dark),
+        Ok("rekordbox") => crate::theme::set_mode(crate::theme::Mode::Rekordbox),
+        _ => {}
+    }
+}
+
+/// Keeps the palette on the system's light/dark while `window` lives, redrawing it.
+pub fn watch_appearance(window: &mut gpui::Window) {
+    window
+        .observe_window_appearance(|window, cx| {
+            crate::theme::follow_system(window.appearance());
+            cx.refresh_windows();
+        })
+        .detach();
+}
+
 /// A centred window of `w`×`h` with Lumen's frame (the app draws its traffic lights).
 pub fn window_options(app_id: &str, w: f32, h: f32, cx: &App) -> WindowOptions {
     WindowOptions {

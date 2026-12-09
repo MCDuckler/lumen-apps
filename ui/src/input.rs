@@ -591,7 +591,7 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), Hsla::from(rgb(TEXT_DIM)))
+            (input.placeholder.clone(), Hsla::from(rgb(pal().text_dim)))
         } else {
             (content, style.color)
         };
@@ -645,7 +645,7 @@ impl Element for TextElement {
                         point(bounds.left() + cursor_pos, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
-                    rgb(ACCENT),
+                    rgb(pal().accent),
                 )),
             )
         } else {
@@ -661,7 +661,7 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    rgba(0x0a84ffb3),
+                    rgba(pal().accent_text_sel),
                 )),
                 None,
             )
@@ -748,13 +748,13 @@ impl Render for TextInput {
             .when(!self.bare, |d| {
                 d.px(px(6.))
                     .rounded(px(5.))
-                    .bg(rgb(0x1c1c1e))
+                    .bg(rgb(pal().field_bg))
                     .border_1()
-                    .border_color(if focused { rgba(0x0a84ffd9) } else { rgba(HAIRLINE) })
+                    .border_color(if focused { rgba(pal().accent_ring) } else { rgba(pal().hairline) })
             })
             .text_size(px(13.))
             .line_height(px(18.))
-            .text_color(rgb(TEXT))
+            .text_color(rgb(pal().text))
             .child(div().w_full().child(TextElement { input: cx.entity() }))
     }
 }

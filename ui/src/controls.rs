@@ -17,7 +17,7 @@ pub fn symbol(name: &str, size: f32, color: u32) -> AnyElement {
 pub fn icon(path: Option<PathBuf>, size: f32) -> AnyElement {
     match path {
         Some(p) => img(p).size(px(size)).into_any_element(),
-        None => div().size(px(size)).rounded(px(size / 6.)).bg(rgba(0xffffff14)).into_any_element(),
+        None => div().size(px(size)).rounded(px(size / 6.)).bg(rgba(pal().placeholder)).into_any_element(),
     }
 }
 
@@ -36,7 +36,7 @@ pub fn capsule(id: impl Into<SharedString>) -> Stateful<Div> {
         .px(px(5.))
         .gap(px(0.))
         .rounded_full()
-        .when(!glass::available(), |d| d.bg(rgba(CAPSULE)).border_1().border_color(rgba(HAIRLINE)))
+        .when(!glass::available(), |d| d.bg(rgba(pal().capsule)).border_1().border_color(rgba(pal().hairline)))
         .child(glass::region_live(H / 2., glass::Material::Control, key.clone()));
     interact::attach(d, key)
 }
@@ -51,8 +51,8 @@ pub fn capsule_button(id: &'static str, symbol_name: &str, enabled: bool, on: bo
         .items_center()
         .justify_center()
         .rounded_full()
-        .when(on, |d| d.bg(rgba(PRESSED)))
-        .child(symbol(symbol_name, 16., if enabled { TEXT } else { TEXT_DISABLED }))
+        .when(on, |d| d.bg(rgba(pal().pressed)))
+        .child(symbol(symbol_name, 16., if enabled { pal().text } else { pal().text_disabled }))
 }
 
 const SEG_W: f32 = 34.;
@@ -108,7 +108,7 @@ pub fn segmented(
         .w(px(w))
         .h(px(26.0 + gh))
         .rounded_full()
-        .when(!glass::available(), |d| d.bg(rgba(PRESSED)))
+        .when(!glass::available(), |d| d.bg(rgba(pal().pressed)))
         .child(glass::region_live((26.0 + gh) / 2.0, glass::Material::Control, lens_key));
     let mut row = div()
         .id(key.clone())
@@ -118,7 +118,7 @@ pub fn segmented(
         .h(px(32.))
         .px(px(SEG_PAD))
         .rounded_full()
-        .when(!glass::available(), |d| d.bg(rgba(CAPSULE)).border_1().border_color(rgba(HAIRLINE)))
+        .when(!glass::available(), |d| d.bg(rgba(pal().capsule)).border_1().border_color(rgba(pal().hairline)))
         .child(glass::region_live(16.0, glass::Material::Control, key.clone()))
         .child(lens);
     for (i, s) in symbols.iter().enumerate() {
@@ -129,7 +129,7 @@ pub fn segmented(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(symbol(s, 16., if i == selected { TEXT } else { TEXT_DIM })),
+                .child(symbol(s, 16., if i == selected { pal().text } else { pal().text_dim })),
         );
     }
     // A release picks the segment under the pointer (a click, or the end of a drag).
@@ -152,7 +152,7 @@ pub fn placeholder(text: impl Into<gpui::SharedString>) -> AnyElement {
         .items_center()
         .justify_center()
         .text_size(px(13.))
-        .text_color(rgb(TEXT_DIM))
+        .text_color(rgb(pal().text_dim))
         .child(text.into())
         .into_any_element()
 }
