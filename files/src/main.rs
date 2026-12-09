@@ -56,7 +56,7 @@ pub struct Files {
 }
 
 impl Files {
-    fn new(dir: PathBuf, cx: &mut Context<Self>) -> Self {
+    fn new(dir: PathBuf, select: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let saved = settings::load();
         let mut f = Files {
             places: model::places(),
@@ -76,7 +76,7 @@ impl Files {
             error: None,
             typeahead: (String::new(), Instant::now()),
         };
-        f.load(dir, None, cx);
+        f.load(dir, select, cx);
         f
     }
 
@@ -369,19 +369,25 @@ fn bind_keys(cx: &mut App) {
 }
 
 fn main() {
-    let start = std::env::args()
-        .nth(1)
-        .map(|a| PathBuf::from(a.strip_prefix("file://").unwrap_or(&a)))
-        .filter(|p| p.is_dir())
-        .or_else(dirs::home_dir)
-        .unwrap_or_else(|| PathBuf::from("/"));
+    // lumen-files [FOLDER | file://URI] | --select PATH (open PATH's folder with it selected)
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let clean = |a: &str| PathBuf::from(a.strip_prefix("file://").unwrap_or(a));
+    let (start, select) = match args.as_slice() {
+        [flag, p, ..] if flag == "--select" => {
+            let p = clean(p);
+            (p.parent().map(PathBuf::from), Some(p))
+        }
+        [p, ..] => (Some(clean(p)).filter(|p| p.is_dir()), None),
+        [] => (None, None),
+    };
+    let start = start.or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
     lumen_ui::app::application().run(move |cx: &mut App| {
         bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         let options = lumen_ui::app::window_options("dev.lumen.Files", 1000., 640., cx);
         cx.open_window(options, move |window, cx| {
             cx.new(|cx| {
-                let f = Files::new(start.clone(), cx);
+                let f = Files::new(start.clone(), select.clone(), cx);
                 window.focus(&f.focus, cx);
                 f
             })

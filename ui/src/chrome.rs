@@ -145,3 +145,31 @@ fn move_or_zoom(e: &gpui::MouseDownEvent, window: &mut Window, _: &mut gpui::App
         window.start_window_move();
     }
 }
+
+/// Tahoe's scroll edge: the strip over scrolling content holding the toolbar (and a list's
+/// column header), fading the content out under it so controls stay legible; what scrolls by
+/// still shows faintly, and the toolbar's glass capsules refract it. Put it as an
+/// overlay over content whose top padding is `TOOLBAR_H` (+ what else it holds).
+pub fn scroll_edge() -> Div {
+    let bg = |a: u32| gpui::rgba((WINDOW_BG << 8) | a);
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .flex()
+        .flex_col()
+        .bg(bg(0xf4))
+}
+
+/// The soft end of a `scroll_edge`, its last child.
+pub fn scroll_edge_fade() -> Div {
+    let bg = |a: u32| gpui::rgba((WINDOW_BG << 8) | a);
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom(px(-18.))
+        .h(px(18.))
+        .bg(gpui::linear_gradient(180., gpui::linear_color_stop(bg(0xee), 0.), gpui::linear_color_stop(bg(0x00), 1.)))
+}

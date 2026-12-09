@@ -21,6 +21,8 @@ const TILE_H: f32 = 112.;
 const COL_DATE: f32 = 170.;
 const COL_SIZE: f32 = 90.;
 const COL_KIND: f32 = 130.;
+/// The list's column header (under the toolbar, in the scroll edge).
+const HEADER_H: f32 = 26.;
 
 impl Files {
     fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -131,7 +133,7 @@ impl Files {
         )
         .track_scroll(&self.scroll)
         .size_full()
-        .pt(px(4.))
+        .pt(px(TOOLBAR_H + 4.))
         .into_any_element()
     }
 
@@ -172,9 +174,6 @@ impl Files {
     fn list_view(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .size_full()
-            .flex()
-            .flex_col()
-            .child(self.list_header(cx))
             .child(
                 uniform_list(
                     "list",
@@ -185,9 +184,9 @@ impl Files {
                     }),
                 )
                 .track_scroll(&self.scroll)
-                .flex_1()
+                .size_full()
                 .px(px(10.))
-                .pt(px(2.)),
+                .pt(px(TOOLBAR_H + HEADER_H + 2.)),
             )
             .into_any_element()
     }
@@ -271,17 +270,29 @@ impl Render for Files {
             .child(self.sidebar(window, cx))
             .child(
                 chrome::main_column()
-                    .child(self.toolbar(cx))
                     .child(
+                        // The view runs under the toolbar (Tahoe): the toolbar and the list
+                        // header float over it in the scroll edge.
                         div()
-                            .id("content")
+                            .relative()
                             .flex_1()
                             .min_h_0()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.sel.clear();
-                                cx.notify();
-                            }))
-                            .child(content),
+                            .child(
+                                div()
+                                    .id("content")
+                                    .size_full()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.sel.clear();
+                                        cx.notify();
+                                    }))
+                                    .child(content),
+                            )
+                            .child(
+                                chrome::scroll_edge()
+                                    .child(self.toolbar(cx))
+                                    .when(self.mode == ViewMode::List && !self.entries.is_empty(), |d| d.child(self.list_header(cx)))
+                                    .child(chrome::scroll_edge_fade()),
+                            ),
                     )
                     .child(self.path_bar(cx)),
             )
