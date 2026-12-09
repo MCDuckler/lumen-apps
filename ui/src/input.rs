@@ -66,6 +66,7 @@ pub struct TextInput {
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    bare: bool,
 }
 
 /// What a [`TextInput`] tells its owner (subscribe with `cx.subscribe`).
@@ -95,7 +96,14 @@ impl TextInput {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            bare: false,
         }
+    }
+
+    /// No box of its own: for a field that sits in a capsule (the toolbar search).
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
+        self
     }
 
     pub fn text(&self) -> SharedString {
@@ -736,12 +744,14 @@ impl Render for TextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .h(px(22.))
-            .px(px(6.))
             .items_center()
-            .rounded(px(5.))
-            .bg(rgb(0x1c1c1e))
-            .border_1()
-            .border_color(if focused { rgba(0x0a84ffd9) } else { rgba(HAIRLINE) })
+            .when(!self.bare, |d| {
+                d.px(px(6.))
+                    .rounded(px(5.))
+                    .bg(rgb(0x1c1c1e))
+                    .border_1()
+                    .border_color(if focused { rgba(0x0a84ffd9) } else { rgba(HAIRLINE) })
+            })
             .text_size(px(13.))
             .line_height(px(18.))
             .text_color(rgb(TEXT))

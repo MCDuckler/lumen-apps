@@ -9,7 +9,7 @@ use crate::{
 use gpui::{div, img, prelude::*, ObjectFit, px, rgb, rgba, uniform_list, AnyElement, Context, MouseButton, MouseDownEvent, SharedString, Window};
 use lumen_ui::{
     chrome,
-    controls::{capsule, capsule_button, icon, placeholder},
+    controls::{capsule, capsule_button, icon, placeholder, symbol},
     list,
     theme::*,
 };
@@ -71,7 +71,10 @@ impl Files {
                             .on_click(cx.listener(|this, _, w, cx| this.on_forward(&crate::Forward, w, cx))),
                     ),
             )
-            .child(chrome::title(folder_name(&self.dir)))
+            .child(chrome::title(match &self.search {
+                Some(s) if !s.query.trim().is_empty() => format!("Searching “{}”", folder_name(&self.dir)),
+                _ => folder_name(&self.dir),
+            }))
             .child(div().flex_1())
             .when(self.in_trash(), |d| {
                 d.child(
@@ -90,6 +93,32 @@ impl Files {
                             .on_click(cx.listener(|this, _, _, cx| this.empty_trash_clicked(cx))),
                     ),
                 )
+            })
+            .child(match &self.search {
+                Some(s) => capsule()
+                    .w(px(220.))
+                    .gap(px(6.))
+                    // Clear of the glass bezel, which bends what lies in it.
+                    .pl(px(14.))
+                    .pr(px(10.))
+                    .child(div().flex_none().child(symbol("system-search", 16., TEXT_DIM)))
+                    .child(div().flex_1().min_w_0().overflow_hidden().child(s.input.clone()))
+                    .child(
+                        div()
+                            .id("search-close")
+                            .flex_none()
+                            .rounded_full()
+                            .hover(|d| d.bg(rgba(HOVER)))
+                            .child(symbol("window-close", 12., TEXT_DIM))
+                            .on_click(cx.listener(|this, _, _, cx| this.end_search(cx))),
+                    )
+                    .into_any_element(),
+                None => capsule()
+                    .child(
+                        capsule_button("search", "system-search", true, false)
+                            .on_click(cx.listener(|this, _, w, cx| this.on_find(&crate::Find, w, cx))),
+                    )
+                    .into_any_element(),
             })
             .child(
                 capsule()
@@ -257,8 +286,16 @@ impl Files {
     }
 
     fn path_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(g) = &self.goto {
+            return chrome::status_bar().child(div().flex_1().child(g.input.clone()));
+        }
+        // Searching: where the selected result lives.
+        let at = match (self.searching(), self.sel.cursor.and_then(|c| self.entries.get(c))) {
+            (true, Some(e)) => e.path.parent().map(PathBuf::from).unwrap_or_else(|| self.dir.clone()),
+            _ => self.dir.clone(),
+        };
         let mut crumbs = div().flex_1().flex().items_center().gap(px(2.)).min_w_0().overflow_hidden();
-        let parts: Vec<PathBuf> = self.dir.ancestors().map(PathBuf::from).collect::<Vec<_>>().into_iter().rev().collect();
+        let parts: Vec<PathBuf> = at.ancestors().map(PathBuf::from).collect::<Vec<_>>().into_iter().rev().collect();
         let last = parts.len().saturating_sub(1);
         for (n, p) in parts.into_iter().enumerate() {
             if n > 0 {
@@ -281,7 +318,11 @@ impl Files {
             );
         }
         let n = self.entries.len();
+        let running = self.search.as_ref().is_some_and(|s| s.running);
         let status = match self.sel.len() {
+            _ if running => "Searching…".to_string(),
+            0 if self.searching() && n >= model::SEARCH_MAX => format!("First {n} results"),
+            0 if self.searching() => format!("{n} result{}", if n == 1 { "" } else { "s" }),
             0 => format!("{n} item{}", if n == 1 { "" } else { "s" }),
             s => format!("{s} of {n} selected"),
         };
@@ -349,6 +390,8 @@ impl Render for Files {
             .on_action(cx.listener(Self::on_copy_path))
             .on_action(cx.listener(Self::on_open_terminal))
             .on_action(cx.listener(Self::on_put_back))
+            .on_action(cx.listener(Self::on_find))
+            .on_action(cx.listener(Self::on_goto))
             .on_action(cx.listener(Self::on_empty_trash))
             .on_any_mouse_down(|ev, _, cx| {
                 if ev.button == MouseButton::Left && lumen_ui::menu::is_open() {

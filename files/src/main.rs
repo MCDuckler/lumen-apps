@@ -20,6 +20,7 @@ use model::{Entry, Place, Sort, SortKey};
 use selection::Selection;
 use std::time::SystemTime;
 use std::collections::HashMap;
+use std::sync::{atomic::{AtomicU64, Ordering}, Arc};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -31,7 +32,7 @@ actions!(
         Open, Parent, Back, Forward, ToggleHidden, IconView, ListView, SelectAll, Deselect, Up,
         Down, Left, Right, SelectUp, SelectDown, SelectLeft, SelectRight, Close, Quit, Rename,
         NewFolder, MoveToTrash, CopyItems, CutItems, PasteItems, Duplicate, CopyPath, OpenTerminal,
-        PutBack, EmptyTrash
+        PutBack, EmptyTrash, Find, GoToFolder
     ]
 );
 
@@ -83,6 +84,27 @@ pub struct Files {
     /// Waiting to be made, newest request last (served first: what is on screen now).
     thumb_queue: Vec<(PathBuf, Option<SystemTime>)>,
     thumb_workers: usize,
+    pub search: Option<Search>,
+    pub goto: Option<GoTo>,
+    /// Mirrors `generation` for background work that checks it while running.
+    live_generation: Arc<AtomicU64>,
+    /// Window size to remember (logical px), saved shortly after it stops changing.
+    pub win_size: (f32, f32),
+    save_pending: bool,
+}
+
+/// The toolbar search: results from the open folder and everything below it.
+pub struct Search {
+    pub input: Entity<TextInput>,
+    pub query: String,
+    pub running: bool,
+    _sub: Subscription,
+}
+
+/// Ctrl+L: the path bar as a field.
+pub struct GoTo {
+    pub input: Entity<TextInput>,
+    _sub: Subscription,
 }
 
 pub struct Renaming {
@@ -123,6 +145,11 @@ impl Files {
             thumbs: HashMap::new(),
             thumb_queue: Vec::new(),
             thumb_workers: 0,
+            search: None,
+            goto: None,
+            live_generation: Arc::new(AtomicU64::new(0)),
+            win_size: saved.size,
+            save_pending: false,
         };
         f.load(dir, select, cx);
         f.watch_places(cx);
@@ -132,9 +159,15 @@ impl Files {
     /// Lists `dir` on a background thread; the newest request wins. `select` names an entry to
     /// select once listed (the folder we came out of, going up).
     fn load(&mut self, dir: PathBuf, select: Option<PathBuf>, cx: &mut Context<Self>) {
-        self.generation += 1;
-        let generation = self.generation;
         let same = dir == self.dir;
+        if same && self.searching() {
+            // A file operation while results are shown: search again rather than list.
+            self.run_search(cx);
+            return;
+        }
+        self.generation += 1;
+        self.live_generation.store(self.generation, Ordering::Relaxed);
+        let generation = self.generation;
         let hidden = self.show_hidden;
         let sort = self.sort;
         if !same {
@@ -147,6 +180,9 @@ impl Files {
             self.watch(&dir, cx);
             self.thumb_queue.clear();
             self.thumbs.clear();
+            self.search = None;
+            self.goto = None;
+            self.save_settings();
         }
         self.loading = Some(cx.spawn(async move |this, cx| {
             let listing = cx
@@ -268,7 +304,7 @@ impl Files {
                 cx.background_executor().timer(Duration::from_millis(200)).await;
                 while rx.try_recv().is_ok() {}
                 let alive = this.update(cx, |this, cx| {
-                    if this.dir == watched && this.renaming.is_none() {
+                    if this.dir == watched && this.renaming.is_none() && !this.searching() {
                         this.reload(cx);
                     }
                 });
@@ -400,7 +436,32 @@ impl Files {
     }
 
     fn save_settings(&self) {
-        settings::save(&settings::Settings { mode: self.mode, sort: self.sort, hidden: self.show_hidden });
+        settings::save(&settings::Settings {
+            mode: self.mode,
+            sort: self.sort,
+            hidden: self.show_hidden,
+            size: self.win_size,
+            last_dir: Some(self.dir.clone()).filter(|d| !d.as_os_str().is_empty()),
+        });
+    }
+
+    /// The window was resized: remember it once it settles.
+    pub fn resized(&mut self, w: f32, h: f32, cx: &mut Context<Self>) {
+        if (w, h) == self.win_size {
+            return;
+        }
+        self.win_size = (w, h);
+        if !self.save_pending {
+            self.save_pending = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(600)).await;
+                let _ = this.update(cx, |this, _| {
+                    this.save_pending = false;
+                    this.save_settings();
+                });
+            })
+            .detach();
+        }
     }
 
     fn selected_entries(&self) -> impl Iterator<Item = &Entry> {
@@ -846,6 +907,188 @@ impl Files {
     }
 }
 
+// ── Search and Go to Folder ──────────────────────────────────────────────────────────────
+impl Files {
+    /// Results are shown instead of the folder.
+    pub fn searching(&self) -> bool {
+        self.search.as_ref().is_some_and(|s| !s.query.trim().is_empty())
+    }
+
+    pub fn on_find(&mut self, _: &Find, _: &mut Window, cx: &mut Context<Self>) {
+        self.commit_rename(cx);
+        if let Some(s) = &self.search {
+            self.focus_next = Some(s.input.read(cx).focus_handle(cx));
+            cx.notify();
+            return;
+        }
+        let input = cx.new(|cx| TextInput::new("", "Search", cx).bare());
+        let sub = cx.subscribe(&input, |this, input, ev: &InputEvent, cx| match ev {
+            InputEvent::Changed => {
+                let q = input.read(cx).text().to_string();
+                if let Some(s) = &mut this.search {
+                    s.query = q;
+                }
+                this.run_search(cx);
+            }
+            // Enter: on to the results, first one selected.
+            InputEvent::Submit => {
+                if this.sel.len() == 0 && !this.entries.is_empty() {
+                    this.sel.only(0);
+                }
+                this.focus_next = Some(this.focus.clone());
+                cx.notify();
+            }
+            InputEvent::Cancel => this.end_search(cx),
+        });
+        self.focus_next = Some(input.read(cx).focus_handle(cx));
+        self.search = Some(Search { input, query: String::new(), running: false, _sub: sub });
+        cx.notify();
+    }
+
+    /// Back to the folder.
+    pub fn end_search(&mut self, cx: &mut Context<Self>) {
+        let had = self.searching();
+        let keep: Vec<PathBuf> = self.selected_entries().map(|e| e.path.clone()).collect();
+        self.search = None;
+        self.focus_next = Some(self.focus.clone());
+        if had {
+            // Something picked among the results: its folder, with it selected.
+            match keep.as_slice() {
+                [one] if one.parent().is_some_and(|p| p != self.dir) => {
+                    let parent = one.parent().unwrap().to_path_buf();
+                    self.back.push(self.dir.clone());
+                    self.forward.clear();
+                    self.load(parent, Some(one.clone()), cx);
+                }
+                _ => {
+                    let d = self.dir.clone();
+                    self.load(d, keep.into_iter().next(), cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// (Re)starts the search for the current query, a moment after typing pauses.
+    fn run_search(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = &mut self.search else { return };
+        let query = s.query.trim().to_string();
+        self.generation += 1;
+        self.live_generation.store(self.generation, Ordering::Relaxed);
+        let generation = self.generation;
+        if query.is_empty() {
+            s.running = false;
+            let d = self.dir.clone();
+            self.load(d, None, cx);
+            return;
+        }
+        s.running = true;
+        let (root, hidden, sort) = (self.dir.clone(), self.show_hidden, self.sort);
+        let live = self.live_generation.clone();
+        self.loading = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(150)).await;
+            if live.load(Ordering::Relaxed) != generation {
+                return;
+            }
+            let found = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut v = model::search(&root, &query, hidden, || live.load(Ordering::Relaxed) != generation);
+                    model::sort(&mut v, sort);
+                    v
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                this.entries = found;
+                this.error = None;
+                this.sel.clear();
+                this.loading = None;
+                if let Some(s) = &mut this.search {
+                    s.running = false;
+                }
+                this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub fn on_goto(&mut self, _: &GoToFolder, _: &mut Window, cx: &mut Context<Self>) {
+        let shown = match dirs::home_dir().and_then(|h| self.dir.strip_prefix(&h).ok().map(PathBuf::from)) {
+            Some(rest) if rest.as_os_str().is_empty() => "~/".to_string(),
+            Some(rest) => format!("~/{}/", rest.display()),
+            None => format!("{}/", self.dir.display()).replace("//", "/"),
+        };
+        let input = cx.new(|cx| {
+            let mut t = TextInput::new(shown.clone(), "Go to folder", cx);
+            t.select(0..shown.len(), cx);
+            t
+        });
+        let sub = cx.subscribe(&input, |this, input, ev: &InputEvent, cx| match ev {
+            InputEvent::Submit => {
+                let text = input.read(cx).text().to_string();
+                this.goto_path(&text, cx);
+            }
+            InputEvent::Cancel => {
+                this.goto = None;
+                this.focus_next = Some(this.focus.clone());
+                cx.notify();
+            }
+            InputEvent::Changed => {}
+        });
+        self.focus_next = Some(input.read(cx).focus_handle(cx));
+        self.goto = Some(GoTo { input, _sub: sub });
+        cx.notify();
+    }
+
+    fn goto_path(&mut self, text: &str, cx: &mut Context<Self>) {
+        let p = expand_path(text.trim(), &self.dir);
+        self.goto = None;
+        self.focus_next = Some(self.focus.clone());
+        if p.is_dir() {
+            self.go(p, cx);
+        } else if p.exists() {
+            // A file: its folder, with it selected.
+            if let Some(parent) = p.parent().map(PathBuf::from) {
+                self.back.push(self.dir.clone());
+                self.forward.clear();
+                self.load(parent, Some(p), cx);
+            }
+        } else {
+            self.notice = Some(format!("No folder “{}”", text.trim()));
+        }
+        cx.notify();
+    }
+}
+
+/// `~`, `~/x`, absolute, or relative to `base`; `file://` accepted.
+pub fn expand_path(text: &str, base: &std::path::Path) -> PathBuf {
+    let text = text.strip_prefix("file://").map(model::percent_decode).unwrap_or_else(|| text.to_string());
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+    let p = if text == "~" {
+        home
+    } else if let Some(rest) = text.strip_prefix("~/") {
+        home.join(rest)
+    } else {
+        base.join(&text)
+    };
+    // Lexically tidy `.`/`..` so the path bar shows a clean path.
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
@@ -862,6 +1105,8 @@ fn bind_keys(cx: &mut App) {
     let c = Some("Files");
     cx.bind_keys([
         KeyBinding::new("enter", Open, c),
+        KeyBinding::new("ctrl-f", Find, c),
+        KeyBinding::new("ctrl-l", GoToFolder, c),
         KeyBinding::new("ctrl-o", Open, c),
         KeyBinding::new("alt-down", Open, c),
         KeyBinding::new("backspace", Parent, c),
@@ -907,17 +1152,29 @@ fn main() {
         [p, ..] => (Some(clean(p)).filter(|p| p.is_dir()), None),
         [] => (None, None),
     };
-    let start = start.or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
+    let saved = settings::load();
+    let start = start
+        .or_else(|| saved.last_dir.clone().filter(|d| d.is_dir()))
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("/"));
+    let (w, h) = saved.size;
     lumen_ui::app::application().run(move |cx: &mut App| {
         bind_keys(cx);
         lumen_ui::input::bind_keys(cx);
         lumen_ui::menu::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
-        let options = lumen_ui::app::window_options("dev.lumen.Files", 1000., 640., cx);
+        let options = lumen_ui::app::window_options("dev.lumen.Files", w, h, cx);
         cx.open_window(options, move |window, cx| {
             cx.new(|cx| {
                 let f = Files::new(start.clone(), select.clone(), cx);
                 window.focus(&f.focus, cx);
+                cx.observe_window_bounds(window, |this: &mut Files, window, cx| {
+                    let s = window.window_bounds().get_bounds().size;
+                    if !window.is_maximized() && !window.is_fullscreen() {
+                        this.resized(f32::from(s.width), f32::from(s.height), cx);
+                    }
+                })
+                .detach();
                 f
             })
         })

@@ -33,9 +33,12 @@ protocol v6), drawn over the app; solid fallback elsewhere.
 - [x] Sidebar: Favourites (XDG dirs + GTK bookmarks file shared with Nautilus), Locations
       (Computer, drives from lsblk: removable and data partitions, unmounted ones mount on click
       via udisksctl, eject button), Trash; re-read every 3 s.
-- [ ] Toolbar: back/forward pill, title, view switch, search field (glass-free, Finder pill).
-- [ ] Go to folder: Ctrl+L opens a path field (text input), Enter goes.
-- [ ] Remember window size and last folder (~/.config/lumen/files.toml).
+- [x] Search (Ctrl+F / toolbar): open folder + subfolders, all words, breadth-first, capped
+      at 2000, debounced + cancelled on typing; path bar shows the selected result's folder;
+      Escape/x returns (into the picked result's folder).
+- [x] Ctrl+L go-to-folder: path bar becomes a field (~, relative, file:// ; a file opens its
+      folder with it selected).
+- [x] Remember window size and last folder (files.conf size=, last=).
 
 ## P3 File operations
 - [x] Text input component (from GPUI's input example, Apache-2.0): used by rename, search, path.

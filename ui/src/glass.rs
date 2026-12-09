@@ -84,7 +84,11 @@ pub fn region_of(radius: f32, material: Material) -> AnyElement {
             WINDOWS.with(|w| w.borrow_mut().entry(Window::window_handle(window).window_id()).or_default().frame.push(r));
         },
     )
+    // Pinned to the corner: an absolute child without an inset starts after the parent's
+    // padding, which shifted every capsule's glass right by its padding.
     .absolute()
+    .top_0()
+    .left_0()
     .size_full()
     .into_any_element()
 }
@@ -119,6 +123,10 @@ fn flush(window: &mut Window) {
 }
 
 fn attach(window: &Window) -> Option<Attached> {
+    // LUMEN_UI_NO_GLASS=1: the solid fallback, as without Lumen (for comparisons).
+    if std::env::var_os("LUMEN_UI_NO_GLASS").is_some_and(|v| v != "0") {
+        return None;
+    }
     let RawDisplayHandle::Wayland(d) = HasDisplayHandle::display_handle(window).ok()?.as_raw() else {
         return None;
     };

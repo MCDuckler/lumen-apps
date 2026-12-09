@@ -210,21 +210,64 @@ pub fn list(dir: &Path, hidden: bool) -> std::io::Result<Vec<Entry>> {
         if !hidden && name.starts_with('.') {
             continue;
         }
-        let path = e.path();
-        let is_link = e.file_type().map(|t| t.is_symlink()).unwrap_or(false);
-        // Follow links for what they point at; a dangling link stays a plain entry.
-        let meta = std::fs::metadata(&path).or_else(|_| e.metadata()).ok();
-        let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
-        v.push(Entry {
-            name: name.into(),
-            path,
-            is_dir,
-            is_link,
-            size: if is_dir { 0 } else { meta.as_ref().map_or(0, |m| m.len()) },
-            modified: meta.and_then(|m| m.modified().ok()),
-        });
+        v.push(entry_of(&e, name));
     }
     Ok(v)
+}
+
+fn entry_of(e: &std::fs::DirEntry, name: String) -> Entry {
+    let path = e.path();
+    let is_link = e.file_type().map(|t| t.is_symlink()).unwrap_or(false);
+    // Follow links for what they point at; a dangling link stays a plain entry.
+    let meta = std::fs::metadata(&path).or_else(|_| e.metadata()).ok();
+    let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+    Entry {
+        name: name.into(),
+        path,
+        is_dir,
+        is_link,
+        size: if is_dir { 0 } else { meta.as_ref().map_or(0, |m| m.len()) },
+        modified: meta.and_then(|m| m.modified().ok()),
+    }
+}
+
+/// Most results a search shows (Finder also stops listing at some point).
+pub const SEARCH_MAX: usize = 2000;
+
+/// Everything under `root` whose name contains `query` (case-insensitive, every word of it),
+/// breadth first so nearby matches come first. Symlinked folders are not followed; hidden ones
+/// only with `hidden`. Stops early when `cancelled` says so.
+pub fn search(root: &Path, query: &str, hidden: bool, cancelled: impl Fn() -> bool) -> Vec<Entry> {
+    let words: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
+    let mut out = Vec::new();
+    if words.is_empty() {
+        return out;
+    }
+    let mut queue = std::collections::VecDeque::from([root.to_path_buf()]);
+    while let Some(dir) = queue.pop_front() {
+        if cancelled() {
+            break;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !hidden && name.starts_with('.') {
+                continue;
+            }
+            let real_dir = e.file_type().is_ok_and(|t| t.is_dir());
+            if real_dir {
+                queue.push_back(e.path());
+            }
+            let lower = name.to_lowercase();
+            if words.iter().all(|w| lower.contains(w.as_str())) {
+                out.push(entry_of(&e, name));
+                if out.len() >= SEARCH_MAX {
+                    return out;
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Folders first, then by the key; ties by name.
@@ -355,6 +398,25 @@ pub fn human_date(t: Option<SystemTime>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_finds_nested_words() {
+        let root = std::env::temp_dir().join(format!("lumen-search-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("a/b/.hid")).unwrap();
+        std::fs::write(root.join("a/b/Holiday Photo.jpg"), "").unwrap();
+        std::fs::write(root.join("a/photo-list.txt"), "").unwrap();
+        std::fs::write(root.join("a/b/.hid/photo.jpg"), "").unwrap();
+        let names = |q: &str, h: bool| {
+            let mut v: Vec<String> = search(&root, q, h, || false).iter().map(|e| e.name.to_string()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(names("photo", false), ["Holiday Photo.jpg", "photo-list.txt"]);
+        assert_eq!(names("photo jpg", false), ["Holiday Photo.jpg"]);
+        assert_eq!(names("photo jpg", true).len(), 2);
+        assert!(names("  ", false).is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn natural_order() {
