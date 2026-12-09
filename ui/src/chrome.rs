@@ -97,6 +97,7 @@ pub fn sidebar_pane(window: &Window) -> Div {
         .h_full()
         .bg(rgb(pal().sidebar_bg))
         .rounded(px(PANE_RADIUS))
+        .overflow_hidden()
         .border_1()
         .border_color(rgba(pal().hairline))
         .child(
@@ -128,6 +129,7 @@ pub fn sidebar_section(label: impl Into<SharedString>, first: bool) -> Div {
 pub fn sidebar_item(id: impl Into<gpui::ElementId>, symbol_name: &str, label: impl Into<SharedString>, current: bool) -> Stateful<Div> {
     div()
         .id(id)
+        .flex_none()
         .flex()
         .items_center()
         .gap(px(8.))
@@ -139,8 +141,14 @@ pub fn sidebar_item(id: impl Into<gpui::ElementId>, symbol_name: &str, label: im
         .text_color(rgb(pal().text))
         .when(current, |d| d.bg(rgba(pal().selected)))
         .when(!current, |d| d.hover(|s| s.bg(rgba(pal().hover))))
-        .child(symbol(symbol_name, 16., pal().accent))
-        .child(label.into())
+        .child(div().flex_none().size(px(16.)).child(symbol(symbol_name, 16., pal().accent)))
+        .child(div().flex_1().min_w_0().truncate().child(label.into()))
+}
+
+/// The scrolling body of the sidebar pane under the traffic lights: put sections and items
+/// in it when there can be more than fit (playlists).
+pub fn sidebar_scroll(id: impl Into<gpui::ElementId>) -> Stateful<Div> {
+    div().id(id).flex_1().min_h_0().flex().flex_col().pb(px(8.)).overflow_y_scroll()
 }
 
 /// The toolbar row: a window drag area (double-click zooms). Add capsules, title, spacers.
