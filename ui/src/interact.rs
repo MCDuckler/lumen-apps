@@ -141,13 +141,15 @@ pub fn step(window: &mut Window, key: &SharedString, bounds: Bounds<Pixels>) -> 
             c.lx.target = f32::from(mouse.x - bounds.origin.x);
             c.ly.target = f32::from(mouse.y - bounds.origin.y);
         }
-        for s in [&mut c.hover, &mut c.press, &mut c.lx, &mut c.ly] {
+        // Values read while rendering were stepped after: a step that changed anything (even
+        // one that snapped to rest, as with reduced motion) needs one more frame to be seen.
+        let mut changed = false;
+        for s in [&mut c.hover, &mut c.press, &mut c.lx, &mut c.ly].into_iter().chain(c.extra.values_mut()) {
+            let before = s.value;
             s.step(dt);
+            changed |= s.value != before;
         }
-        for s in c.extra.values_mut() {
-            s.step(dt);
-        }
-        let moving = !(c.hover.settled() && c.press.settled() && c.lx.settled() && c.ly.settled() && c.extra.values().all(Spring::settled));
+        let moving = changed || !(c.hover.settled() && c.press.settled() && c.lx.settled() && c.ly.settled() && c.extra.values().all(Spring::settled));
         (Frame { hover: c.hover.value.clamp(0.0, 1.0), press: c.press.value.max(0.0), light: (c.lx.value, c.ly.value) }, moving)
     });
     if moving {
