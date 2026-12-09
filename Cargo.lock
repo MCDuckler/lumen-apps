@@ -2782,11 +2782,16 @@ dependencies = [
  "futures",
  "gpui",
  "image",
+ "lumen-motion",
  "lumen-ui",
  "md-5",
  "notify",
  "png",
 ]
+
+[[package]]
+name = "lumen-motion"
+version = "0.1.0"
 
 [[package]]
 name = "lumen-protocols"
@@ -2807,6 +2812,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "lumen-motion",
  "lumen-protocols",
  "raw-window-handle",
  "unicode-segmentation",

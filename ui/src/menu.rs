@@ -106,7 +106,7 @@ pub fn open(parent: &Window, at: Point<Pixels>, items: Vec<Item>, cx: &mut App) 
         window_background: WindowBackgroundAppearance::Transparent,
         focus: true,
         show: true,
-        ..Default::default()
+        ..crate::app::paced(Default::default())
     };
     let opening = cx.open_window(options, move |window, cx| {
         cx.new(|cx| {

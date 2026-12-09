@@ -14,6 +14,20 @@ pub fn window_options(app_id: &str, w: f32, h: f32, cx: &App) -> WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(w), px(h)), cx))),
         window_decorations: Some(WindowDecorations::Client),
         app_id: Some(app_id.into()),
-        ..Default::default()
+        ..paced(Default::default())
+    }
+}
+
+/// Lumen's frame pacing: a window animates at the display's rate, focused or not, also on
+/// power-saver. GPUI's defaults cap inactive and power-saver windows at 30 fps, and its pacer
+/// can't hold any cap below the display rate evenly (a deferred frame waits a whole extra
+/// interval: a 60 fps cap gave ~40 on a 240 Hz panel), so glass controls and scrolling
+/// stuttered. Only overheating still slows a window down.
+pub fn paced(o: WindowOptions) -> WindowOptions {
+    WindowOptions {
+        inactive_frame_interval: None,
+        low_power_frame_interval: None,
+        thermal_frame_interval: Some(std::time::Duration::from_micros(16_667)),
+        ..o
     }
 }
