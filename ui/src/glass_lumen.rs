@@ -79,17 +79,8 @@ pub fn region_of(radius: f32, material: Material) -> AnyElement {
     canvas(
         |_, _, _| (),
         move |bounds: Bounds<Pixels>, _, window: &mut Window, _| {
-            let r = Rect {
-                x: f32::from(bounds.origin.x).round() as i32,
-                y: f32::from(bounds.origin.y).round() as i32,
-                w: f32::from(bounds.size.width).round() as i32,
-                h: f32::from(bounds.size.height).round() as i32,
-                radius: radius.round() as u32,
-                material,
-                interact: None,
-                group: 0,
-                shimmer: 0.0,
-            };
+            let Some((x, y, w, h, radius)) = clipped(window, f32::from(bounds.origin.x), f32::from(bounds.origin.y), f32::from(bounds.size.width), f32::from(bounds.size.height), radius) else { return };
+            let r = Rect { x, y, w, h, radius, material, interact: None, group: 0, shimmer: 0.0 };
             WINDOWS.with(|w| w.borrow_mut().entry(Window::window_handle(window).window_id()).or_default().frame.push(r));
         },
     )
@@ -112,12 +103,22 @@ pub fn region_live(radius: f32, material: Material, key: gpui::SharedString) -> 
             let f = crate::interact::step(window, &key, bounds);
             let group = crate::interact::with(window, &key, |c| c.group);
             let grow = 2.0 * f.press;
+            let Some((x, y, w, h, rad)) = clipped(
+                window,
+                f32::from(bounds.origin.x) - grow,
+                f32::from(bounds.origin.y) - grow,
+                f32::from(bounds.size.width) + 2.0 * grow,
+                f32::from(bounds.size.height) + 2.0 * grow,
+                radius + grow,
+            ) else {
+                return;
+            };
             let r = Rect {
-                x: (f32::from(bounds.origin.x) - grow).round() as i32,
-                y: (f32::from(bounds.origin.y) - grow).round() as i32,
-                w: (f32::from(bounds.size.width) + 2.0 * grow).round() as i32,
-                h: (f32::from(bounds.size.height) + 2.0 * grow).round() as i32,
-                radius: (radius + grow).round() as u32,
+                x,
+                y,
+                w,
+                h,
+                radius: rad,
                 material,
                 interact: Some([f.hover, f.press, f.light.0 + grow, f.light.1 + grow]),
                 group,
@@ -137,6 +138,21 @@ pub fn region_live(radius: f32, material: Material, key: gpui::SharedString) -> 
     .left_0()
     .size_full()
     .into_any_element()
+}
+
+/// A region cut to what the element may paint (GPUI's content mask: a scrolling list, a
+/// clipped panel). Lumen draws glass over the whole surface, so a control scrolled out of
+/// its list would otherwise float over whatever is above it. None when nothing is left.
+fn clipped(window: &Window, x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<(i32, i32, i32, i32, u32)> {
+    let m = window.content_mask().bounds;
+    let (mx, my) = (f32::from(m.origin.x), f32::from(m.origin.y));
+    let (mr, mb) = (mx + f32::from(m.size.width), my + f32::from(m.size.height));
+    let (l, t, r, b) = (x.max(mx), y.max(my), (x + w).min(mr), (y + h).min(mb));
+    if r - l < 2.0 || b - t < 2.0 {
+        return None;
+    }
+    let radius = radius.min((r - l) / 2.0).min((b - t) / 2.0);
+    Some((l.round() as i32, t.round() as i32, (r - l).round() as i32, (b - t).round() as i32, radius.round() as u32))
 }
 
 /// The element that sends the frame's regions: the last child of the window's root.

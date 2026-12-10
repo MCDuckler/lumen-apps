@@ -184,3 +184,206 @@ impl Render for Tip {
             .children(self.0.split('\n').map(|l| div().child(SharedString::from(l.to_string()))).collect::<Vec<_>>())
     }
 }
+
+fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let t = t.clamp(0.0, 1.0);
+    let ch = |s: u32| -> u32 {
+        let (x, y) = (((a >> s) & 0xff) as f32, ((b >> s) & 0xff) as f32);
+        ((x + (y - x) * t).round() as u32) << s
+    };
+    ch(16) | ch(8) | ch(0)
+}
+
+/// Steps control `key`'s springs every frame it is painted (for controls whose glass comes
+/// and goes, so `glass::region_live` is not always there to do it).
+fn driver(key: SharedString) -> AnyElement {
+    gpui::canvas(|_, _, _| (), move |bounds, _, window: &mut Window, _| {
+        interact::step(window, &key, bounds);
+    })
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
+}
+
+const SW_W: f32 = 40.;
+const SW_H: f32 = 24.;
+const SW_KW: f32 = 24.;
+const SW_KH: f32 = 20.;
+
+/// A Tahoe switch: an accent track (grey off) and a white knob that, held, swells into a
+/// clear Lumen glass lens over the track, and slides across stretching as it goes (leading
+/// edge first, as the segmented lens). Give it an `.on_click` that flips the setting.
+pub fn switch(id: impl Into<SharedString>, on: bool, window: &Window) -> Stateful<Div> {
+    let key: SharedString = id.into();
+    let lens_key: SharedString = format!("{key}/lens").into();
+    let (l, r, held, tint) = interact::with(window, &key, |c| {
+        let t = if on { 1.0 } else { 0.0 };
+        let up = t >= c.peek("l").unwrap_or(t);
+        let (lead, trail) = (presets::LENS_LEAD, presets::LENS_TRAIL);
+        let l = c.spring("l", t, if up { trail } else { lead });
+        let r = c.spring("r", t, if up { lead } else { trail });
+        let h = c.spring("held", if c.pressed { 1.0 } else { 0.0 }, if c.pressed { presets::PRESS } else { presets::RELEASE });
+        let tint = c.spring("tint", t, presets::RELEASE);
+        (l, r, h.max(0.0), tint)
+    });
+    let travel = SW_W - SW_KW - 4.0;
+    let (gw, gh) = (10.0 * held, 8.0 * held);
+    let x0 = 2.0 + l.min(r) * travel - gw / 2.0;
+    let w = SW_KW + (r - l).abs() * travel + gw;
+    let h = SW_KH + gh;
+    let off = if pal().dark { 0x3a3a3e } else { 0xe1e1e6 };
+    let glassy = glass::available();
+    let knob = div()
+        .absolute()
+        .left(px(x0))
+        .top(px((SW_H - h) / 2.0))
+        .w(px(w))
+        .h(px(h))
+        .rounded_full()
+        // solid white at rest; held, the white melts into glass (without Lumen it stays)
+        .bg(gpui::rgba(0xffffff00 | ((if glassy { 1.0 - 0.9 * held } else { 1.0 }) * 255.0) as u32))
+        .when(held < 0.5, |d| d.shadow_sm())
+        .when(glassy && held > 0.02, |d| d.child(glass::region_live(h / 2.0, glass::Material::Control, lens_key)));
+    let d = div()
+        .id(key.clone())
+        .relative()
+        .flex_none()
+        .w(px(SW_W))
+        .h(px(SW_H))
+        .rounded_full()
+        .cursor_pointer()
+        .bg(rgb(mix(off, pal().accent, tint)))
+        .child(driver(key.clone()))
+        .child(knob);
+    interact::attach(d, key)
+}
+
+/// A Tahoe slider: a thin track filled with the accent up to `value` (0..1) and a white
+/// pill knob that turns into a Lumen glass lens while held and dragged. `on_change` gets the
+/// new value as the knob is pressed and dragged (anywhere in the window once held).
+pub fn slider(id: impl Into<SharedString>, value: f32, width: f32, window: &Window, on_change: impl Fn(f32, &mut Window, &mut App) + 'static) -> Stateful<Div> {
+    const KW: f32 = 22.;
+    const KH: f32 = 14.;
+    const H: f32 = 24.;
+    let key: SharedString = id.into();
+    let lens_key: SharedString = format!("{key}/lens").into();
+    let on_change = std::rc::Rc::new(on_change);
+    let value = value.clamp(0.0, 1.0);
+    let held = interact::with(window, &key, |c| c.spring("held", if c.pressed { 1.0 } else { 0.0 }, if c.pressed { presets::PRESS } else { presets::RELEASE })).max(0.0);
+    let travel = width - KW;
+    let (gw, gh) = (12.0 * held, 10.0 * held);
+    let (kw, kh) = (KW + gw, KH + gh);
+    let cx0 = KW / 2.0 + value * travel;
+    let glassy = glass::available();
+    let pick = |x: f32, b: gpui::Bounds<gpui::Pixels>| ((x - f32::from(b.origin.x) - KW / 2.0) / (f32::from(b.size.width) - KW)).clamp(0.0, 1.0);
+    // pressed: the value jumps under the pointer; held: it follows anywhere in the window
+    let (k1, k2, c1, c2) = (key.clone(), key.clone(), on_change.clone(), on_change.clone());
+    let follow = gpui::canvas(|_, _, _| (), move |bounds, _, window: &mut Window, _| {
+        interact::step(window, &k1, bounds);
+        if interact::pressed(window, &k1) {
+            let k = k1.clone();
+            let f = c1.clone();
+            window.on_mouse_event(move |ev: &gpui::MouseMoveEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Bubble && interact::pressed(window, &k) {
+                    if let Some(b) = interact::with(window, &k, |c| c.bounds) {
+                        f(pick(f32::from(ev.position.x), b), window, cx);
+                    }
+                }
+            });
+        }
+    })
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
+    let knob = div()
+        .absolute()
+        .left(px(cx0 - kw / 2.0))
+        .top(px((H - kh) / 2.0))
+        .w(px(kw))
+        .h(px(kh))
+        .rounded_full()
+        .bg(gpui::rgba(0xffffff00 | ((if glassy { 1.0 - 0.9 * held } else { 1.0 }) * 255.0) as u32))
+        .when(held < 0.5, |d| d.shadow_sm().border_1().border_color(rgba(pal().hairline)))
+        .when(glassy && held > 0.02, |d| d.child(glass::region_live(kh / 2.0, glass::Material::Control, lens_key)));
+    let track_bg = if pal().dark { 0x48484c } else { 0xd8d8de };
+    let d = div()
+        .id(key.clone())
+        .relative()
+        .flex_none()
+        .w(px(width))
+        .h(px(H))
+        .cursor_pointer()
+        .child(div().absolute().left(px(KW / 2.0 - 2.0)).right(px(KW / 2.0 - 2.0)).top(px(H / 2.0 - 2.0)).h(px(4.)).rounded_full().bg(rgb(track_bg)))
+        .child(div().absolute().left(px(KW / 2.0 - 2.0)).top(px(H / 2.0 - 2.0)).w(px(value * travel + 4.0)).h(px(4.)).rounded_full().bg(rgb(pal().accent)))
+        .child(follow)
+        .child(knob)
+        .capture_any_mouse_down(move |ev, window, cx| {
+            if ev.button == MouseButton::Left {
+                if let Some(b) = interact::with(window, &k2, |c| c.bounds) {
+                    c2(pick(f32::from(ev.position.x), b), window, cx);
+                }
+            }
+        });
+    interact::attach(d, key)
+}
+
+/// A glass push button with a text label (and an optional leading symbol), 28 px tall.
+pub fn button(id: impl Into<SharedString>, symbol_name: Option<&str>, label: impl Into<SharedString>) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    capsule(id)
+        .h(px(28.))
+        .px(px(13.))
+        .gap(px(6.))
+        .cursor_pointer()
+        .children(symbol_name.map(|s| symbol(s, 14., pal().text)))
+        .child(div().text_size(px(13.)).text_color(rgb(pal().text)).child(label))
+}
+
+/// The prominent button of a group (Play, Done): accent glass, white label.
+pub fn button_prominent(id: impl Into<SharedString>, symbol_name: Option<&str>, label: impl Into<SharedString>) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    capsule(id)
+        .h(px(28.))
+        .px(px(14.))
+        .gap(px(6.))
+        .cursor_pointer()
+        .bg(rgb(pal().accent))
+        .children(symbol_name.map(|s| symbol(s, 14., 0xffffff)))
+        .child(div().text_size(px(13.)).font_weight(gpui::FontWeight::MEDIUM).text_color(rgb(0xffffff)).child(label))
+}
+
+/// A round glass button with one symbol (transport, a toolbar action), `size` px across.
+pub fn round_button(id: impl Into<SharedString>, symbol_name: &str, size: f32, symbol_size: f32) -> Stateful<Div> {
+    let key: SharedString = id.into();
+    let d = div()
+        .id(key.clone())
+        .relative()
+        .flex_none()
+        .size(px(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .cursor_pointer()
+        .when(!glass::available(), |d| d.bg(rgba(pal().capsule)).border_1().border_color(rgba(pal().hairline)))
+        .child(glass::region_live(size / 2.0, glass::Material::Control, key.clone()))
+        .child(symbol(symbol_name, symbol_size, pal().text));
+    interact::attach(d, key)
+}
+
+/// A pop-up button (a choice of several): the chosen one and an up-down chevron in glass.
+/// Open a [`crate::menu`] from its `.on_click` with the choices (the chosen one checked).
+pub fn popup_button(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    capsule(id)
+        .h(px(26.))
+        .pl(px(12.))
+        .pr(px(8.))
+        .gap(px(6.))
+        .cursor_pointer()
+        .child(div().text_size(px(13.)).text_color(rgb(pal().text)).child(label))
+        .child(symbol("go-down", 12., pal().text_dim))
+}
