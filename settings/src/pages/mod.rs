@@ -48,10 +48,13 @@ pub fn header(p: Page, sub: &str) -> gpui::Div {
 
 /// A switch that runs `f` on the settings when clicked.
 pub fn toggle(id: impl Into<SharedString>, on: bool, window: &Window, cx: &mut Context<Settings>, f: impl Fn(&mut Settings, bool, &mut Context<Settings>) + 'static) -> Stateful<Div> {
-    lumen_ui::controls::switch(id, on, window).on_click(cx.listener(move |t, _, _, cx| {
-        f(t, !on, cx);
-        cx.notify();
-    }))
+    let e = cx.entity().downgrade();
+    lumen_ui::controls::switch(id, on, window, move |v, _, cx| {
+        let _ = e.update(cx, |t, cx| {
+            f(t, v, cx);
+            cx.notify();
+        });
+    })
 }
 
 /// A switch bound to a settings.conf flag.

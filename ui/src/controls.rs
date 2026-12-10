@@ -238,23 +238,46 @@ const SW_H: f32 = 24.;
 const SW_KW: f32 = 24.;
 const SW_KH: f32 = 20.;
 
+thread_local! {
+    /// Switches being held: where the press started and where the pointer is (window x), and
+    /// whether it moved far enough to be a drag.
+    static SWITCH_DRAG: std::cell::RefCell<std::collections::HashMap<SharedString, (f32, f32, bool)>> = Default::default();
+}
+
 /// A Tahoe switch: an accent track (grey off) and a white knob that, held, swells into a
 /// clear Lumen glass lens over the track, and slides across stretching as it goes (leading
-/// edge first, as the segmented lens). Give it an `.on_click` that flips the setting.
-pub fn switch(id: impl Into<SharedString>, on: bool, window: &Window) -> Stateful<Div> {
+/// edge first, as the segmented lens). As MacShell's LiquidSwitch and macOS: a click flips it;
+/// held, the knob follows the pointer (the track colour with it) and settles on the side it is
+/// let go nearer to. `on_change` gets the new value when it changes.
+pub fn switch(id: impl Into<SharedString>, on: bool, window: &Window, on_change: impl Fn(bool, &mut Window, &mut App) + 'static) -> Stateful<Div> {
     let key: SharedString = id.into();
     let lens_key: SharedString = format!("{key}/lens").into();
+    let travel = SW_W - SW_KW - 4.0;
+    // Dragged: the knob's place under the pointer (0..1), else none.
+    let dragged = SWITCH_DRAG.with(|d| d.borrow().get(&key).copied()).filter(|d| d.2).and_then(|(_, x, _)| {
+        let b = interact::with(window, &key, |c| c.bounds)?;
+        Some(((x - f32::from(b.origin.x) - 2.0 - SW_KW / 2.0) / travel).clamp(0.0, 1.0))
+    });
     let (l, r, held, tint) = interact::with(window, &key, |c| {
         let t = if on { 1.0 } else { 0.0 };
+        if let Some(p) = dragged {
+            // Under the finger: no lag, no stretch; let go, the springs carry on from here.
+            for name in ["l", "r", "tint"] {
+                c.spring(name, p, presets::RELEASE);
+                if let Some(s) = c.extra.get_mut(name) {
+                    s.value = p;
+                    s.velocity = 0.0;
+                }
+            }
+        }
         let up = t >= c.peek("l").unwrap_or(t);
         let (lead, trail) = (presets::LENS_LEAD, presets::LENS_TRAIL);
-        let l = c.spring("l", t, if up { trail } else { lead });
-        let r = c.spring("r", t, if up { lead } else { trail });
+        let l = c.spring("l", dragged.unwrap_or(t), if up { trail } else { lead });
+        let r = c.spring("r", dragged.unwrap_or(t), if up { lead } else { trail });
         let h = c.spring("held", if c.pressed { 1.0 } else { 0.0 }, if c.pressed { presets::PRESS } else { presets::RELEASE });
-        let tint = c.spring("tint", t, presets::RELEASE);
-        (l, r, h.max(0.0), tint)
+        let tint = c.spring("tint", dragged.unwrap_or(t), presets::RELEASE);
+        (l, r, h.max(0.0), tint.clamp(0.0, 1.0))
     });
-    let travel = SW_W - SW_KW - 4.0;
     let (gw, gh) = (10.0 * held, 8.0 * held);
     let x0 = 2.0 + l.min(r) * travel - gw / 2.0;
     let w = SW_KW + (r - l).abs() * travel + gw;
@@ -272,6 +295,55 @@ pub fn switch(id: impl Into<SharedString>, on: bool, window: &Window) -> Statefu
         .bg(gpui::rgba(0xffffff00 | ((if glassy { 1.0 - 0.9 * held } else { 1.0 }) * 255.0) as u32))
         .when(held < 0.5, |d| d.shadow_sm())
         .when(glassy && held > 0.02, |d| d.child(glass::region_live(h / 2.0, glass::Material::Control, lens_key)));
+    // While held: follow the pointer anywhere in the window, decide on release (anywhere).
+    let on_change = std::rc::Rc::new(on_change);
+    let k1 = key.clone();
+    let follow = gpui::canvas(|_, _, _| (), move |bounds, _, window: &mut Window, _| {
+        interact::step(window, &k1, bounds);
+        if !SWITCH_DRAG.with(|d| d.borrow().contains_key(&k1)) {
+            return;
+        }
+        let k = k1.clone();
+        window.on_mouse_event(move |ev: &gpui::MouseMoveEvent, phase, window, _| {
+            if phase != gpui::DispatchPhase::Capture {
+                return;
+            }
+            let x = f32::from(ev.position.x);
+            let moved = SWITCH_DRAG.with(|d| {
+                let mut d = d.borrow_mut();
+                let Some(e) = d.get_mut(&k) else { return false };
+                e.1 = x;
+                e.2 |= (x - e.0).abs() > 4.0;
+                e.2
+            });
+            if moved {
+                window.refresh();
+            }
+        });
+        let k = k1.clone();
+        let f = on_change.clone();
+        window.on_mouse_event(move |ev: &gpui::MouseUpEvent, phase, window, cx| {
+            if phase != gpui::DispatchPhase::Capture || ev.button != gpui::MouseButton::Left {
+                return;
+            }
+            let Some((_, x, dragging)) = SWITCH_DRAG.with(|d| d.borrow_mut().remove(&k)) else { return };
+            let v = if dragging {
+                let b = interact::with(window, &k, |c| c.bounds);
+                b.is_some_and(|b| x - f32::from(b.origin.x) > SW_W / 2.0)
+            } else {
+                !on
+            };
+            if v != on {
+                f(v, window, cx);
+            }
+            window.refresh();
+        });
+    })
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
+    let k2 = key.clone();
     let d = div()
         .id(key.clone())
         .relative()
@@ -281,8 +353,13 @@ pub fn switch(id: impl Into<SharedString>, on: bool, window: &Window) -> Statefu
         .rounded_full()
         .cursor_pointer()
         .bg(rgb(mix(off, pal().accent, tint)))
-        .child(driver(key.clone()))
-        .child(knob);
+        .child(follow)
+        .child(knob)
+        .on_mouse_down(gpui::MouseButton::Left, move |ev: &gpui::MouseDownEvent, window, _| {
+            let x = f32::from(ev.position.x);
+            SWITCH_DRAG.with(|d| d.borrow_mut().insert(k2.clone(), (x, x, false)));
+            window.refresh();
+        });
     interact::attach(d, key)
 }
 

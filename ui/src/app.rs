@@ -20,6 +20,55 @@ pub fn init(cx: &mut App) {
         Ok("rekordbox") => crate::theme::set_mode(crate::theme::Mode::Rekordbox),
         _ => {}
     }
+    watch_accent(cx);
+}
+
+/// The system accent colour (GNOME's `accent-color`, set by Lumen Settings › Appearance),
+/// followed live: `gsettings monitor` on a thread, windows redrawn when it changes.
+/// LUMEN_UI_ACCENT=<name> pins it (tests).
+fn watch_accent(cx: &mut App) {
+    use crate::theme::{set_accent, Accent};
+    if let Ok(name) = std::env::var("LUMEN_UI_ACCENT") {
+        set_accent(Accent::from_name(&name));
+        return;
+    }
+    let read = || std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.interface", "accent-color"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    set_accent(read().and_then(|n| Accent::from_name(&n)));
+    let (tx, mut rx) = futures::channel::mpsc::unbounded::<String>();
+    std::thread::Builder::new()
+        .name("accent".into())
+        .spawn(move || {
+            use std::io::BufRead;
+            let Ok(mut child) = std::process::Command::new("gsettings")
+                .args(["monitor", "org.gnome.desktop.interface", "accent-color"])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            else {
+                return;
+            };
+            let Some(out) = child.stdout.take() else { return };
+            // "accent-color: 'purple'"
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                let v = line.split_once(':').map(|x| x.1.trim().to_string()).unwrap_or_default();
+                if tx.unbounded_send(v).is_err() {
+                    break;
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        })
+        .ok();
+    cx.spawn(async move |cx| {
+        use futures::StreamExt;
+        while let Some(name) = rx.next().await {
+            let _ = cx.update(|cx| {
+                set_accent(Accent::from_name(&name));
+                cx.refresh_windows();
+            });
+        }
+    })
+    .detach();
 }
 
 /// Keeps the palette on the system's light/dark while `window` lives, redrawing it.

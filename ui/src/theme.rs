@@ -149,12 +149,48 @@ pub enum Mode {
 thread_local! {
     static MODE: Cell<Mode> = const { Cell::new(Mode::System) };
     static SYSTEM_DARK: Cell<bool> = const { Cell::new(true) };
-    static CURRENT: Cell<&'static Palette> = const { Cell::new(&DARK) };
+    static CURRENT: Cell<Palette> = const { Cell::new(DARK) };
+    /// The system accent (GNOME's `accent-color`, which Lumen Settings sets), if not blue.
+    static ACCENT: Cell<Option<Accent>> = const { Cell::new(None) };
 }
 
-/// The palette in use.
-pub fn pal() -> &'static Palette {
+/// The palette in use, with the system's accent colour.
+pub fn pal() -> Palette {
     CURRENT.with(|c| c.get())
+}
+
+/// GNOME's accent names (org.gnome.desktop.interface accent-color), drawn in macOS's accent
+/// colours: (name, dark, light).
+pub const ACCENTS: [(&str, u32, u32); 9] = [
+    ("blue", 0x0a84ff, 0x007aff),
+    ("teal", 0x40c8e0, 0x30b0c7),
+    ("green", 0x30d158, 0x28cd41),
+    ("yellow", 0xffd60a, 0xffcc00),
+    ("orange", 0xff9f0a, 0xff9500),
+    ("red", 0xff453a, 0xff3b30),
+    ("pink", 0xff375f, 0xff2d55),
+    ("purple", 0xbf5af2, 0xaf52de),
+    ("slate", 0x98989d, 0x8e8e93),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Accent(usize);
+
+impl Accent {
+    pub fn from_name(name: &str) -> Option<Accent> {
+        let n = name.trim().trim_matches('\'');
+        ACCENTS.iter().position(|a| a.0 == n).map(Accent)
+    }
+    pub fn rgb(self, dark: bool) -> u32 {
+        let a = ACCENTS[self.0];
+        if dark { a.1 } else { a.2 }
+    }
+}
+
+/// Uses `accent` (None = the palette's own) from now on.
+pub fn set_accent(accent: Option<Accent>) {
+    ACCENT.with(|a| a.set(accent));
+    resolve();
 }
 
 pub fn mode() -> Mode {
@@ -162,18 +198,27 @@ pub fn mode() -> Mode {
 }
 
 fn resolve() {
-    let p = match mode() {
+    let mut p = match mode() {
         Mode::System => {
             if SYSTEM_DARK.with(|d| d.get()) {
-                &DARK
+                DARK
             } else {
-                &LIGHT
+                LIGHT
             }
         }
-        Mode::Light => &LIGHT,
-        Mode::Dark => &DARK,
-        Mode::Rekordbox => &REKORDBOX,
+        Mode::Light => LIGHT,
+        Mode::Dark => DARK,
+        Mode::Rekordbox => REKORDBOX,
     };
+    // rekordbox keeps its own blue (WetOwl's pages match the hardware).
+    if let Some(a) = ACCENT.with(|a| a.get()).filter(|_| p.name != REKORDBOX.name) {
+        let c = a.rgb(p.dark);
+        let alpha = |x: u32| x & 0xff;
+        p.accent = c;
+        p.accent_drop = c << 8 | alpha(p.accent_drop);
+        p.accent_ring = c << 8 | alpha(p.accent_ring);
+        p.accent_text_sel = c << 8 | alpha(p.accent_text_sel);
+    }
     CURRENT.with(|c| c.set(p));
 }
 
