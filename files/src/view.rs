@@ -240,11 +240,11 @@ impl Files {
             .child(list::header_cell("h-kind", "Kind", sorted(SortKey::Kind)).w(px(COL_KIND)).pl(px(16.)).on_click(cx.listener(|t, _, _, cx| t.set_sort(SortKey::Kind, cx))))
     }
 
-    fn list_row(&self, i: usize, thumb: Option<std::path::PathBuf>, active: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn list_row(&self, i: usize, thumb: Option<std::path::PathBuf>, active: bool, g: &list::Glide, cx: &mut Context<Self>) -> AnyElement {
         let e = &self.entries[i];
         let selected = self.sel.contains(i);
         let folder = e.is_dir.then(|| e.path.clone());
-        list::row(("row", i), selected, active, i % 2 == 1)
+        list::glide_row(g, i, selected, active, i % 2 == 1)
             .on_drag(dnd::Dragged::new(cx.weak_entity(), i), |d, at, w, cx| d.start(at, w, cx))
             .external_drag_payload(|d: &dnd::Dragged, _, _| d.external())
             .when_some(folder, |d, target| drop_target(d, target, cx))
@@ -288,10 +288,13 @@ impl Files {
                     self.entries.len(),
                     cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
                         let active = window.is_window_active();
+                        // the highlights slide: one row selected (several draw their own)
+                        let one = (this.sel.len() == 1).then(|| this.sel.set.iter().next().copied()).flatten();
+                        let g = list::glide(window, "files-list", one);
                         range
                             .map(|i| {
                                 let thumb = this.thumb(i, cx);
-                                this.list_row(i, thumb, active, cx)
+                                this.list_row(i, thumb, active, &g, cx)
                             })
                             .collect()
                     }),
