@@ -69,16 +69,45 @@ pub fn segmented(
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
     window: &Window,
 ) -> Stateful<Div> {
+    segmented_core(id, symbols.iter().map(|s| Seg::Symbol(s)).collect(), SEG_W, selected, on_select, window)
+}
+
+/// [`segmented`] with words for segments (a view switcher: "Decks · Board · Show"), each
+/// `seg_w` wide.
+pub fn segmented_text(
+    id: impl Into<SharedString>,
+    labels: &[&str],
+    seg_w: f32,
+    selected: usize,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+    window: &Window,
+) -> Stateful<Div> {
+    segmented_core(id, labels.iter().map(|s| Seg::Text(SharedString::from(s.to_string()))).collect(), seg_w, selected, on_select, window)
+}
+
+enum Seg {
+    Symbol(&'static str),
+    Text(SharedString),
+}
+
+fn segmented_core(
+    id: impl Into<SharedString>,
+    labels: Vec<Seg>,
+    seg_w: f32,
+    selected: usize,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+    window: &Window,
+) -> Stateful<Div> {
     let key: SharedString = id.into();
     let lens_key: SharedString = format!("{key}/lens").into();
-    let n = symbols.len().max(1);
+    let n = labels.len().max(1);
     let on_select = std::rc::Rc::new(on_select);
     // Where the lens should be: the selection, or under the pointer while dragged.
     let (left, right, held) = interact::with(window, &key, |c| {
         let target = match (c.pressed, c.press_at, c.drag_at, c.bounds) {
             (true, Some(p0), Some(p), Some(b)) if (f32::from(p.x - p0.x)).abs() > 3.0 => {
                 // Past the ends the lens follows less and less (rubber band), out of the track.
-                let raw = (f32::from(p.x - b.origin.x) - SEG_PAD) / SEG_W - 0.5;
+                let raw = (f32::from(p.x - b.origin.x) - SEG_PAD) / seg_w - 0.5;
                 let hi = n as f32 - 1.0;
                 if raw < 0.0 { -0.7 * (raw / 0.7).tanh().abs() } else if raw > hi { hi + 0.7 * ((raw - hi) / 0.7).tanh() } else { raw }
             }
@@ -99,8 +128,8 @@ pub fn segmented(
     interact::with(window, &key, |c| c.group = group);
     interact::with(window, &lens_key, |c| c.group = group);
     let (gw, gh) = (8.0 * held, 4.0 * held);
-    let x0 = SEG_PAD + left.min(right) * SEG_W - gw / 2.0;
-    let w = (right - left).abs() * SEG_W + SEG_W + gw;
+    let x0 = SEG_PAD + left.min(right) * seg_w - gw / 2.0;
+    let w = (right - left).abs() * seg_w + seg_w + gw;
     let lens = div()
         .absolute()
         .left(px(x0))
@@ -121,23 +150,20 @@ pub fn segmented(
         .when(!glass::available(), |d| d.bg(rgba(pal().capsule)).border_1().border_color(rgba(pal().hairline)))
         .child(glass::region_live(16.0, glass::Material::Control, key.clone()))
         .child(lens);
-    for (i, s) in symbols.iter().enumerate() {
-        row = row.child(
-            div()
-                .w(px(SEG_W))
-                .h(px(26.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(symbol(s, 16., if i == selected { pal().text } else { pal().text_dim })),
-        );
+    for (i, s) in labels.into_iter().enumerate() {
+        let ink = if i == selected { pal().text } else { pal().text_dim };
+        let inner = match s {
+            Seg::Symbol(name) => symbol(name, 16., ink),
+            Seg::Text(t) => div().text_size(px(12.)).font_weight(if i == selected { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::NORMAL }).text_color(rgb(ink)).child(t).into_any_element(),
+        };
+        row = row.child(div().w(px(seg_w)).h(px(26.)).flex().items_center().justify_center().child(inner));
     }
     // A release picks the segment under the pointer (a click, or the end of a drag).
     let k = key.clone();
     let row = row.on_mouse_up(MouseButton::Left, move |ev: &gpui::MouseUpEvent, window, cx| {
         let b = interact::with(window, &k, |c| c.bounds);
         if let Some(b) = b {
-            let i = ((f32::from(ev.position.x - b.origin.x) - SEG_PAD) / SEG_W).floor().clamp(0.0, n as f32 - 1.0) as usize;
+            let i = ((f32::from(ev.position.x - b.origin.x) - SEG_PAD) / seg_w).floor().clamp(0.0, n as f32 - 1.0) as usize;
             on_select(i, window, cx);
         }
     });

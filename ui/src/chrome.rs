@@ -127,6 +127,11 @@ pub fn sidebar_section(label: impl Into<SharedString>, first: bool) -> Div {
 
 /// A sidebar row: accent-tinted symbol and label; `current` highlights it.
 pub fn sidebar_item(id: impl Into<gpui::ElementId>, symbol_name: &str, label: impl Into<SharedString>, current: bool) -> Stateful<Div> {
+    sidebar_item_with(id, symbol(symbol_name, 16., pal().accent), label, current)
+}
+
+/// A sidebar row with its own 16 px icon (a playlist's cover, an app's icon).
+pub fn sidebar_item_with(id: impl Into<gpui::ElementId>, icon: gpui::AnyElement, label: impl Into<SharedString>, current: bool) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
@@ -141,7 +146,7 @@ pub fn sidebar_item(id: impl Into<gpui::ElementId>, symbol_name: &str, label: im
         .text_color(rgb(pal().text))
         .when(current, |d| d.bg(rgba(pal().selected)))
         .when(!current, |d| d.hover(|s| s.bg(rgba(pal().hover))))
-        .child(div().flex_none().size(px(16.)).child(symbol(symbol_name, 16., pal().accent)))
+        .child(div().flex_none().size(px(16.)).flex().items_center().justify_center().child(icon))
         .child(div().flex_1().min_w_0().truncate().child(label.into()))
 }
 

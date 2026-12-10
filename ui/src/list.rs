@@ -54,7 +54,7 @@ pub fn header_cell(id: &'static str, label: impl Into<SharedString>, sorted: Opt
 // it ([`glide_row`]).
 
 use gpui::{App, Window, WindowId};
-use lumen_motion::{presets, Spring};
+use lumen_motion::{presets, Params, Spring};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Instant;
@@ -65,10 +65,12 @@ struct Motion {
     hovered: Option<usize>,
     hot_y: Option<Spring>,
     hot_a: Option<Spring>,
-    /// The selection's top and bottom edges, and the row it heads for.
+    /// The selection's top, the row it heads for, how far it has come in (a jump fades in
+    /// where it lands), and the row it left fading out.
     top: Option<Spring>,
-    bottom: Option<Spring>,
     sel: Option<usize>,
+    pop: Option<Spring>,
+    ghost: Option<(f32, Spring)>,
     last: Option<Instant>,
 }
 
@@ -88,9 +90,18 @@ pub struct Glide {
     pub key: SharedString,
     /// The hover highlight's top and its opacity.
     pub hover: Option<(f32, f32)>,
-    /// The selection's top and bottom, while one row is selected.
+    /// The selection's top and bottom, while one row is selected, and its opacity.
     pub sel: Option<(f32, f32)>,
+    pub sel_a: f32,
+    /// The row the selection left after a jump: its top and opacity, fading.
+    pub ghost: Option<(f32, f32)>,
 }
+
+/// A step to a row next door (the arrow keys): a short slide, no stretch.
+const SLIDE: Params = Params::new(0.14, 1.0);
+/// A jump: the selection comes in where it lands, the old one goes, both quickly.
+const POP: Params = Params::new(0.10, 1.0);
+const GHOST: Params = Params::new(0.12, 1.0);
 
 /// Steps list `key`'s highlights to now: `selected` the one selected row (None for none, or
 /// for several: those rows then draw their own). Call once per render, before the rows.
@@ -110,34 +121,38 @@ pub fn glide(window: &mut Window, key: impl Into<SharedString>, selected: Option
         }
         let a = m.hot_a.get_or_insert_with(|| Spring::new(0.0, presets::FADE));
         a.target = m.hovered.is_some() as u8 as f32;
-        // the selection: the edge it heads to leads, the other trails
+        // the selection, the way macOS's: to the row next door it slides, short and crisp;
+        // farther, it is there at once (fading in) and the row it left lets go of it
         match selected {
             None => {
                 m.top = None;
-                m.bottom = None;
                 m.sel = None;
+                m.pop = None;
             }
             Some(i) => {
-                let (t, b) = (i as f32 * ROW_H, (i + 1) as f32 * ROW_H);
-                match (&mut m.top, &mut m.bottom, m.sel) {
-                    (Some(top), Some(bottom), Some(was)) if was != i => {
-                        let down = i > was;
-                        top.params = if down { presets::LENS_TRAIL } else { presets::LENS_LEAD };
-                        bottom.params = if down { presets::LENS_LEAD } else { presets::LENS_TRAIL };
-                        top.target = t;
-                        bottom.target = b;
+                let t = i as f32 * ROW_H;
+                match (&mut m.top, m.sel) {
+                    (Some(top), Some(was)) if was != i => {
+                        if i.abs_diff(was) <= 2 {
+                            top.params = SLIDE;
+                            top.target = t;
+                        } else {
+                            m.ghost = Some((top.value, { let mut g = Spring::new(1.0, GHOST); g.target = 0.0; g }));
+                            m.top = Some(Spring::new(t, SLIDE));
+                            m.pop = Some({ let mut p = Spring::new(0.35, POP); p.target = 1.0; p });
+                        }
                     }
-                    (Some(_), Some(_), Some(_)) => {}
-                    _ => {
-                        m.top = Some(Spring::new(t, presets::LENS_LEAD));
-                        m.bottom = Some(Spring::new(b, presets::LENS_LEAD));
-                    }
+                    (Some(_), Some(_)) => {}
+                    _ => m.top = Some(Spring::new(t, SLIDE)),
                 }
                 m.sel = Some(i);
             }
         }
+        if m.ghost.as_ref().is_some_and(|(_, a)| a.settled()) {
+            m.ghost = None;
+        }
         let mut moving = false;
-        for s in [m.hot_y.as_mut(), m.hot_a.as_mut(), m.top.as_mut(), m.bottom.as_mut()].into_iter().flatten() {
+        for s in [m.hot_y.as_mut(), m.hot_a.as_mut(), m.top.as_mut(), m.pop.as_mut(), m.ghost.as_mut().map(|g| &mut g.1)].into_iter().flatten() {
             s.step(dt);
             moving |= !s.settled();
         }
@@ -148,11 +163,10 @@ pub fn glide(window: &mut Window, key: impl Into<SharedString>, selected: Option
             (Some(y), Some(a)) if a.value > 0.01 => Some((y.value, a.value.clamp(0.0, 1.0))),
             _ => None,
         };
-        let sel = match (&m.top, &m.bottom) {
-            (Some(t), Some(b)) => Some((t.value, b.value.max(t.value + 4.0))),
-            _ => None,
-        };
-        (Glide { key: key.clone(), hover, sel }, moving)
+        let sel = m.top.as_ref().map(|t| (t.value, t.value + ROW_H));
+        let sel_a = m.pop.as_ref().map_or(1.0, |p| p.value.clamp(0.0, 1.0));
+        let ghost = m.ghost.as_ref().map(|(y, a)| (*y, a.value.clamp(0.0, 1.0))).filter(|g| g.1 > 0.02);
+        (Glide { key: key.clone(), hover, sel, sel_a, ghost }, moving)
     });
     if moving {
         window.request_animation_frame();
@@ -195,11 +209,20 @@ pub fn glide_row(g: &Glide, i: usize, selected: bool, active: bool, stripe: bool
     {
         d = d.child(div().absolute().left_0().right_0().top(px(y - y0)).h(px(ROW_H)).rounded(px(6.)).bg(rgba(hover_grey())).opacity(a));
     }
+    let fill = if active { pal().accent } else { pal().sel_inactive };
+    if let Some((y, a)) = g.ghost
+        && y >= y0 - 0.5
+        && y < y0 + ROW_H - 0.5
+    {
+        d = d.child(div().absolute().left_0().right_0().top(px(y - y0)).h(px(ROW_H)).rounded(px(6.)).bg(rgb(fill)).opacity(0.4 * a));
+    }
     if let Some((t, b)) = g.sel
         && t >= y0 - 0.5
         && t < y0 + ROW_H - 0.5
     {
-        d = d.child(div().absolute().left_0().right_0().top(px(t - y0)).h(px(b - t)).rounded(px(6.)).bg(rgb(if active { pal().accent } else { pal().sel_inactive })));
+        // coming in after a jump: a touch inset as well as faint, settling to the row
+        let inset = (1.0 - g.sel_a) * 4.0;
+        d = d.child(div().absolute().left(px(inset)).right(px(inset)).top(px(t - y0)).h(px(b - t)).rounded(px(6.)).bg(rgb(fill)).opacity(g.sel_a));
     }
     d
 }
