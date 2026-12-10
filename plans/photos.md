@@ -124,7 +124,7 @@ into a copy of the DB: first scan 14.7 s (+7 236 items), rescan 0.6 s, day secti
 - [x] Server lifecycle: `photoshopper --server` (existing memory-capped systemd-run transient
       unit) — Photos calls it; a separate p3k.service unit is not needed.
 
-### A1 design notes (2026-12-10, research done, no code yet)
+### A1 design notes (2026-12-10; BUILT the same day, see status below)
 - App id `dev.lumen.Photos` (lumen-apps convention, not dance.duckduck.*), crate `photos/`,
   binary `lumen-photos`; data/dev.lumen.Photos.desktop + icon; add to install.sh pairs.
 - Modules: api.rs (ureq, X-Client-Id, `photoshopper --server` when /api/health fails; SSE on
@@ -148,6 +148,15 @@ into a copy of the DB: first scan 14.7 s (+7 236 items), rescan 0.6 s, day secti
   scratch P3K on another port (P3K_URL), mdns patched off, fake HOME.
 
 ### A1 Library grid (the core)
+
+**Status 2026-12-10: built** (`photos/`, 11 unit tests). Verified headless on lumen-comp against a
+scratch P3K (488 synthetic photos, 3 videos, 16 screenshots): sections by day/month, square and
+justified layouts, keyboard selection + shift ranges, `.` favourite synced to the server and back via
+SSE, video duration badges, Delete → Recently Deleted → ctrl-R restore (server trash round-trip),
+zoom-out past the smallest tile into Months, Years/Months cards with 1024 px key photos, settings
+persisted. Not verified: ctrl+scroll / pinch zoom and the tile glide (headless can't scroll), a run on
+the real 13k library, Open (xdg-open stand-in until A2). Keys: ctrl-l hide, ctrl-j layout,
+ctrl-1/2/3 levels, 0–5 rating, x reject.
 - [ ] Crate `photos/`, window via `lumen_ui::app::paced()`, remembered size, dock entry +
       icon, single instance (second launch raises, passes args).
 - [ ] p3k client + mirror: first sync from `/photos` (cursor pages, background), then SSE;

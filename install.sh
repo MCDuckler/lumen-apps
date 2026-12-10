@@ -6,7 +6,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 bin="$HOME/.local/bin"; apps="$HOME/.local/share/applications"
 icons="$HOME/.local/share/icons/hicolor/scalable/apps"
 mkdir -p "$bin" "$apps" "$icons"
-for pair in files:Files settings:Settings; do
+for pair in files:Files settings:Settings photos:Photos; do
     name="lumen-${pair%%:*}"; id="dev.lumen.${pair##*:}"
     [ -x "$here/target/release/$name" ] || { echo "skipped $name (not built)"; continue; }
     # Copied next to the old binary, then renamed over it: a running copy keeps working.

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Photos
+GenericName=Photo Library
+Comment=Browse and organize your photos and videos
+Exec=@BIN@/lumen-photos
+Icon=dev.lumen.Photos
+Terminal=false
+Categories=Graphics;Photography;Viewer;
+Keywords=pictures;gallery;camera;raw;video;
+StartupWMClass=dev.lumen.Photos

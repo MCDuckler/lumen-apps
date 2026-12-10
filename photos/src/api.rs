@@ -1,0 +1,319 @@
+//! Talking to Photoshopper3000 (the library engine) over loopback HTTP.
+//!
+//! Every call blocks: run them on the background executor or a thread, never on the UI
+//! thread. P3K_URL picks another server (tests run a scratch one), default
+//! http://127.0.0.1:8765.
+
+use crate::library::Item;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+pub fn base() -> &'static str {
+    static B: OnceLock<String> = OnceLock::new();
+    B.get_or_init(|| std::env::var("P3K_URL").unwrap_or_else(|_| "http://127.0.0.1:8765".into()).trim_end_matches('/').to_string())
+}
+
+/// This app's id in the change log (`origin`): its own writes come back marked.
+pub fn client_id() -> &'static str {
+    static C: OnceLock<String> = OnceLock::new();
+    C.get_or_init(|| format!("lumen-photos-{}", std::process::id()))
+}
+
+fn agent() -> &'static ureq::Agent {
+    static A: OnceLock<ureq::Agent> = OnceLock::new();
+    A.get_or_init(|| {
+        ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(60)))
+            .http_status_as_error(false)
+            .build()
+            .into()
+    })
+}
+
+#[derive(Debug)]
+pub enum ApiError {
+    Offline(String),
+    Status(u16, String),
+    Bad(String),
+}
+
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ApiError::Offline(e) => write!(f, "The library is not running ({e})"),
+            ApiError::Status(c, m) => write!(f, "The library said {c}: {m}"),
+            ApiError::Bad(e) => write!(f, "Unexpected answer from the library: {e}"),
+        }
+    }
+}
+
+type Result<T> = std::result::Result<T, ApiError>;
+
+fn check(mut r: ureq::http::Response<ureq::Body>) -> Result<ureq::http::Response<ureq::Body>> {
+    let code = r.status().as_u16();
+    if code >= 400 {
+        let body = r.body_mut().read_to_string().unwrap_or_default();
+        return Err(ApiError::Status(code, body.chars().take(300).collect()));
+    }
+    Ok(r)
+}
+
+fn get_json(path: &str) -> Result<Value> {
+    let r = agent()
+        .get(format!("{}{path}", base()))
+        .header("X-Client-Id", client_id())
+        .call()
+        .map_err(|e| ApiError::Offline(e.to_string()))?;
+    check(r)?.body_mut().with_config().limit(256 << 20).read_json().map_err(|e| ApiError::Bad(e.to_string()))
+}
+
+fn post_json(path: &str, body: &Value) -> Result<Value> {
+    let r = agent()
+        .post(format!("{}{path}", base()))
+        .header("X-Client-Id", client_id())
+        .send_json(body)
+        .map_err(|e| ApiError::Offline(e.to_string()))?;
+    check(r)?.body_mut().read_json().map_err(|e| ApiError::Bad(e.to_string()))
+}
+
+pub fn healthy() -> bool {
+    agent()
+        .get(format!("{}/api/health", base()))
+        .config()
+        .timeout_global(Some(Duration::from_millis(1500)))
+        .build()
+        .call()
+        .is_ok_and(|r| r.status().is_success())
+}
+
+/// Starts the server through Photoshopper's launcher (`photoshopper --server`: memory-capped,
+/// waits until it answers) when it isn't running. Not for P3K_URL servers.
+pub fn ensure_server() -> bool {
+    if healthy() {
+        return true;
+    }
+    if std::env::var_os("P3K_URL").is_some() {
+        return false;
+    }
+    let launcher = dirs::home_dir().map(|h| h.join(".local/bin/photoshopper")).filter(|p| p.exists());
+    let ok = std::process::Command::new(launcher.as_deref().unwrap_or("photoshopper".as_ref()))
+        .arg("--server")
+        .status()
+        .is_ok_and(|s| s.success());
+    ok || healthy()
+}
+
+#[derive(Deserialize)]
+struct Page {
+    items: Vec<Item>,
+    next_cursor: Option<String>,
+}
+
+/// Every item of both libraries, any state, 500 at a time; `progress` gets the running count.
+pub fn fetch_all(mut progress: impl FnMut(usize)) -> Result<(Vec<Item>, i64)> {
+    let head = head()?;
+    let mut out = Vec::new();
+    // Recently Deleted is its own query (deleted=only); everything else in one pass.
+    for deleted in ["exclude", "only"] {
+        let mut cursor: Option<String> = None;
+        loop {
+            let mut q = format!(
+                "/api/photos?kinds=all&hidden=include&pairs=true&include_rejected=true&deleted={deleted}&limit=500"
+            );
+            if let Some(c) = &cursor {
+                q.push_str("&cursor=");
+                q.push_str(c);
+            }
+            let page: Page = serde_json::from_value(get_json(&q)?).map_err(|e| ApiError::Bad(e.to_string()))?;
+            out.extend(page.items);
+            progress(out.len());
+            match page.next_cursor {
+                Some(c) => cursor = Some(c),
+                None => break,
+            }
+        }
+    }
+    Ok((out, head))
+}
+
+pub fn head() -> Result<i64> {
+    Ok(get_json("/api/changes?since=0&limit=1")?["head"].as_i64().unwrap_or(0))
+}
+
+/// Change rows after `since`, all of them (paged), oldest first.
+pub fn changes_since(since: i64) -> Result<Vec<Value>> {
+    let mut out = Vec::new();
+    let mut cur = since;
+    loop {
+        let v = get_json(&format!("/api/changes?since={cur}&limit=2000"))?;
+        let items = v["items"].as_array().cloned().unwrap_or_default();
+        if let Some(last) = items.last() {
+            cur = last["seq"].as_i64().unwrap_or(cur);
+        }
+        let more = v["more"].as_bool().unwrap_or(false);
+        out.extend(items);
+        if !more {
+            return Ok(out);
+        }
+    }
+}
+
+pub fn items(ids: &[String]) -> Result<Vec<Item>> {
+    let mut out = Vec::new();
+    for chunk in ids.chunks(400) {
+        let v = get_json(&format!("/api/photos/items?ids={}", chunk.join(",")))?;
+        out.extend(serde_json::from_value::<Vec<Item>>(v["items"].clone()).map_err(|e| ApiError::Bad(e.to_string()))?);
+    }
+    Ok(out)
+}
+
+pub fn set_rating(ids: &[String], rating: i32) -> Result<()> {
+    post_json("/api/photos/batch", &json!({"photo_ids": ids, "rating": rating})).map(|_| ())
+}
+
+pub fn set_flags(ids: &[String], favorite: Option<bool>, hidden: Option<bool>) -> Result<()> {
+    post_json("/api/photos/flags", &json!({"photo_ids": ids, "favorite": favorite, "hidden": hidden})).map(|_| ())
+}
+
+pub enum TrashResult {
+    Done { failed: usize },
+    /// Some are in a published gallery: ask, then call again with force.
+    Published(Vec<String>),
+}
+
+pub fn trash(ids: &[String], force: bool) -> Result<TrashResult> {
+    match post_json("/api/photos/trash", &json!({"photo_ids": ids, "force": force})) {
+        Ok(v) => Ok(TrashResult::Done { failed: v["failed"].as_object().map_or(0, |m| m.len()) }),
+        Err(ApiError::Status(409, body)) => {
+            let ids = serde_json::from_str::<Value>(&body)
+                .ok()
+                .and_then(|v| v["detail"]["photo_ids"].as_array().cloned())
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+            Ok(TrashResult::Published(ids))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+pub fn restore(ids: &[String]) -> Result<usize> {
+    Ok(post_json("/api/photos/restore", &json!({"photo_ids": ids}))?["failed"].as_object().map_or(0, |m| m.len()))
+}
+
+// ---------------------------------------------------------------- thumbnails
+
+/// Cached thumbnails for `ids` in one request: (id, WebP bytes or empty = not on disk yet).
+pub fn thumbs(ids: &[String], size: u32) -> Result<Vec<(String, Vec<u8>)>> {
+    let r = agent()
+        .get(format!("{}/api/thumbs?ids={}&size={size}", base(), ids.join(",")))
+        .call()
+        .map_err(|e| ApiError::Offline(e.to_string()))?;
+    let body = check(r)?.body_mut().with_config().limit(256 << 20).read_to_vec().map_err(|e| ApiError::Bad(e.to_string()))?;
+    parse_thumbs(&body).ok_or_else(|| ApiError::Bad("truncated thumbnail stream".into()))
+}
+
+/// `u8 id_len · id · u32be len · bytes`, repeated.
+pub fn parse_thumbs(mut b: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
+    let mut out = Vec::new();
+    while !b.is_empty() {
+        let n = *b.first()? as usize;
+        let id = std::str::from_utf8(b.get(1..1 + n)?).ok()?.to_string();
+        b = &b[1 + n..];
+        let len = u32::from_be_bytes(b.get(..4)?.try_into().ok()?) as usize;
+        let data = b.get(4..4 + len)?.to_vec();
+        b = &b[4 + len..];
+        out.push((id, data));
+    }
+    Some(out)
+}
+
+/// One thumbnail, made on demand if needed (slow for a RAW: a decode).
+pub fn thumb_one(id: &str, edited: bool, size: u32) -> Result<Vec<u8>> {
+    let which = if edited { "edited_thumb" } else { "thumb" };
+    let r = agent()
+        .get(format!("{}/api/photos/{id}/{which}?size={size}", base()))
+        .call()
+        .map_err(|e| ApiError::Offline(e.to_string()))?;
+    check(r)?.body_mut().with_config().limit(64 << 20).read_to_vec().map_err(|e| ApiError::Bad(e.to_string()))
+}
+
+// ---------------------------------------------------------------- events
+
+pub enum Event {
+    /// Connected; the server's current head.
+    Hello(i64),
+    Change(Value),
+    Thumb(String),
+    Scan,
+    Resync,
+    Disconnected,
+}
+
+/// Listens on /api/events from `since` on a thread of its own, reconnecting (resuming at the
+/// last seq seen) until `send` fails (the window is gone).
+pub fn listen(since: i64, send: impl Fn(Event) -> bool + Send + 'static) {
+    std::thread::Builder::new()
+        .name("p3k-events".into())
+        .spawn(move || {
+            let mut last = since;
+            let stream_agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+            loop {
+                let res = stream_agent.get(format!("{}/api/events?since={last}", base())).header("X-Client-Id", client_id()).call();
+                if let Ok(mut r) = res.map_err(|e| e.to_string()).and_then(|r| check(r).map_err(|e| e.to_string())) {
+                    let reader = BufReader::new(r.body_mut().as_reader());
+                    let mut event = String::new();
+                    for line in reader.lines() {
+                        let Ok(line) = line else { break };
+                        if let Some(e) = line.strip_prefix("event: ") {
+                            event = e.to_string();
+                        } else if let Some(d) = line.strip_prefix("data: ") {
+                            let v: Value = serde_json::from_str(d).unwrap_or(Value::Null);
+                            let ev = match event.as_str() {
+                                "hello" => Some(Event::Hello(v["head"].as_i64().unwrap_or(0))),
+                                "change" => {
+                                    last = last.max(v["seq"].as_i64().unwrap_or(last));
+                                    Some(Event::Change(v))
+                                }
+                                "thumb" => v["id"].as_str().map(|s| Event::Thumb(s.to_string())),
+                                "scan" => Some(Event::Scan),
+                                "resync" => Some(Event::Resync),
+                                _ => None,
+                            };
+                            if let Some(ev) = ev {
+                                if !send(ev) {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+                if !send(Event::Disconnected) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        })
+        .ok();
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn thumb_stream() {
+        let mut b = vec![2u8];
+        b.extend(b"ab");
+        b.extend(3u32.to_be_bytes());
+        b.extend(b"xyz");
+        b.push(1);
+        b.extend(b"c");
+        b.extend(0u32.to_be_bytes());
+        let v = super::parse_thumbs(&b).unwrap();
+        assert_eq!(v, vec![("ab".into(), b"xyz".to_vec()), ("c".into(), vec![])]);
+        assert!(super::parse_thumbs(&b[..b.len() - 1]).is_none());
+    }
+}

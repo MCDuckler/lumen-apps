@@ -1,0 +1,942 @@
+//! Lumen Photos: the photo library on GPUI, with Photoshopper3000 as its engine.
+//!
+//! Plan: ../plans/photos.md. The look and window frame come from lumen-ui.
+
+mod api;
+mod layout;
+mod library;
+mod settings;
+mod thumbs;
+mod view;
+
+use gpui::{actions, prelude::*, App, Context, FocusHandle, KeyBinding, ScrollHandle, Window};
+use layout::{Arrange, Dir, Layout, Rect};
+use library::{Item, Library, Scope, Source};
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+actions!(
+    photos,
+    [
+        SelectAll, Deselect, Up, Down, Left, Right, SelectUp, SelectDown, SelectLeft, SelectRight, ZoomIn,
+        ZoomOut, LevelYears, LevelMonths, LevelAll, ToggleArrange, Favorite, Hide, Reject, Rate0, Rate1, Rate2,
+        Rate3, Rate4, Rate5, Trash, Restore, Open, Close, Quit
+    ]
+);
+
+/// Tile size range for All Photos (px): past the ends zooming moves to Months / back.
+pub const MIN_TILE: f32 = 44.;
+pub const MAX_TILE: f32 = 520.;
+/// Below this, sections are months instead of days (and the headers smaller).
+pub const MONTH_SECTIONS_BELOW: f32 = 90.;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Years,
+    Months,
+    All,
+}
+
+#[derive(Debug, Clone)]
+pub enum Status {
+    Starting,
+    Loading(usize),
+    Ready,
+    Offline(String),
+}
+
+/// A Years/Months card: one section of the view.
+#[derive(Debug, Clone)]
+pub struct Card {
+    pub key: String,
+    pub count: usize,
+    /// The key photo (library index).
+    pub item: usize,
+    /// Position of the section's first photo in the All Photos view.
+    pub first: usize,
+}
+
+enum Msg {
+    Thumb(thumbs::Done),
+    Event(api::Event),
+}
+
+pub struct Photos {
+    pub lib: Library,
+    pub status: Status,
+    pub scope: Scope,
+    pub source: Source,
+    pub level: Level,
+    pub arrange: Arrange,
+    pub tile: f32,
+    /// Library indices shown (All Photos), and the cards of the Years/Months levels.
+    pub view: Vec<usize>,
+    pub cards: Vec<Card>,
+    view_dirty: bool,
+    pub layout: Layout,
+    layout_key: Option<(i32, i32, Arrange, Level, u64)>,
+    view_gen: u64,
+    pub scroll: ScrollHandle,
+    /// The grid's viewport (window coords) at the last paint.
+    pub viewport: std::rc::Rc<std::cell::Cell<Rect>>,
+    pub sel: HashSet<String>,
+    /// Keyboard cursor and range anchor (positions in `view`).
+    pub cursor: Option<usize>,
+    anchor: Option<usize>,
+    pub thumbs: thumbs::Thumbs,
+    pub focus: FocusHandle,
+    /// Tile rects drawn last frame (viewport coords) and an animation from them.
+    pub drawn: HashMap<String, Rect>,
+    pub anim_from: HashMap<String, Rect>,
+    pub anim_t0: Option<Instant>,
+    /// Scroll to keep a position put after the next layout: (pos, frac x, frac y, pointer y in viewport).
+    pending_anchor: Option<(usize, f32, f32, f32)>,
+    /// When the level last changed (fade-in).
+    pub level_t0: Instant,
+    pub notice: Option<String>,
+    /// Trash asked for photos that are in a published gallery: click again to confirm.
+    pub confirm_trash: Option<Vec<String>>,
+    pub win_size: (f32, f32),
+    save_due: Option<Instant>,
+    cache_dirty: bool,
+    tx: futures::channel::mpsc::UnboundedSender<Msg>,
+}
+
+impl Photos {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let saved = settings::load();
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<Msg>();
+        let ttx = tx.clone();
+        let thumbs = thumbs::Thumbs::new(192, move |d| ttx.unbounded_send(Msg::Thumb(d)).is_ok());
+        let cached = Library::load_cache(api::base());
+        let mut p = Photos {
+            status: if cached.is_some() { Status::Ready } else { Status::Starting },
+            lib: cached.unwrap_or_default(),
+            scope: Scope::Library,
+            source: saved.source,
+            level: Level::All,
+            arrange: saved.arrange,
+            tile: saved.tile,
+            view: Vec::new(),
+            cards: Vec::new(),
+            view_dirty: true,
+            layout: Layout::default(),
+            layout_key: None,
+            view_gen: 0,
+            scroll: ScrollHandle::new(),
+            viewport: Default::default(),
+            sel: HashSet::new(),
+            cursor: None,
+            anchor: None,
+            thumbs,
+            focus: cx.focus_handle(),
+            drawn: HashMap::new(),
+            anim_from: HashMap::new(),
+            anim_t0: None,
+            pending_anchor: None,
+            level_t0: Instant::now() - Duration::from_secs(1),
+            notice: None,
+            confirm_trash: None,
+            win_size: saved.size,
+            save_due: None,
+            cache_dirty: false,
+            tx,
+        };
+        // Messages from the workers and the event stream, applied on the UI thread.
+        cx.spawn(async move |this, cx| {
+            use futures::StreamExt;
+            while let Some(first) = rx.next().await {
+                let mut batch = vec![first];
+                while let Ok(Some(m)) = rx.try_recv().map(Some) {
+                    batch.push(m);
+                }
+                if this.update(cx, |this, cx| this.handle(batch, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        p.connect(cx);
+        p.housekeeping(cx);
+        p
+    }
+
+    /// Starts the server if needed, brings the library up to date, then follows the events.
+    fn connect(&mut self, cx: &mut Context<Self>) {
+        let have = !self.lib.items.is_empty();
+        let head = self.lib.head;
+        let tx = self.tx.clone();
+        cx.spawn(async move |this, cx| {
+            let ex = cx.background_executor().clone();
+            let up = ex.spawn(async { api::ensure_server() }).await;
+            if !up {
+                let _ = this.update(cx, |t, cx| {
+                    t.status = Status::Offline("Photoshopper's server isn't running".into());
+                    cx.notify();
+                });
+                return;
+            }
+            // Catch up from the change log when the cached copy is close; else fetch all.
+            let mut caught_up = false;
+            if have {
+                if let Ok(rows) = ex.spawn(async move { api::changes_since(head) }).await {
+                    if rows.len() < 20_000 {
+                        let _ = this.update(cx, |t, cx| {
+                            t.apply_changes(rows, cx);
+                            t.status = Status::Ready;
+                        });
+                        caught_up = true;
+                    }
+                }
+            }
+            if !caught_up {
+                let _ = this.update(cx, |t, cx| {
+                    t.status = Status::Loading(0);
+                    cx.notify();
+                });
+                let (ptx, mut prx) = futures::channel::mpsc::unbounded::<usize>();
+                let fetch = ex.spawn(async move { api::fetch_all(move |n| drop(ptx.unbounded_send(n))) });
+                let progress = {
+                    let this = this.clone();
+                    let mut cx2 = cx.clone();
+                    async move {
+                        use futures::StreamExt;
+                        while let Some(n) = prx.next().await {
+                            let _ = this.update(&mut cx2, |t, cx| {
+                                t.status = Status::Loading(n);
+                                cx.notify();
+                            });
+                        }
+                    }
+                };
+                let (res, _) = futures::join!(fetch, progress);
+                match res {
+                    Ok((items, head)) => {
+                        let _ = this.update(cx, |t, cx| {
+                            t.lib = Library::new(items, head);
+                            t.status = Status::Ready;
+                            t.view_dirty = true;
+                            t.cache_dirty = true;
+                            cx.notify();
+                        });
+                    }
+                    Err(e) => {
+                        let _ = this.update(cx, |t, cx| {
+                            t.status = Status::Offline(e.to_string());
+                            cx.notify();
+                        });
+                        return;
+                    }
+                }
+            }
+            let since = this.update(cx, |t, _| t.lib.head).unwrap_or(0);
+            api::listen(since, move |ev| tx.unbounded_send(Msg::Event(ev)).is_ok());
+        })
+        .detach();
+    }
+
+    /// Saves the window size and the library copy a while after they change.
+    fn housekeeping(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let job = this.update(cx, |t, _| {
+                if t.save_due.is_some_and(|d| Instant::now() >= d) {
+                    t.save_due = None;
+                    settings::save(&t.settings());
+                }
+                if t.cache_dirty && matches!(t.status, Status::Ready) {
+                    t.cache_dirty = false;
+                    return Some((t.lib.items.clone(), t.lib.head));
+                }
+                None
+            });
+            match job {
+                Ok(Some((items, head))) => {
+                    cx.background_executor().spawn(async move { Library::save_cache(items, head, api::base()) }).await.ok();
+                }
+                Ok(None) => {}
+                Err(_) => break,
+            }
+        })
+        .detach();
+    }
+
+    fn settings(&self) -> settings::Settings {
+        settings::Settings { size: self.win_size, arrange: self.arrange, tile: self.tile, source: self.source }
+    }
+
+    fn remember(&mut self) {
+        self.save_due = Some(Instant::now() + Duration::from_secs(1));
+    }
+
+    fn handle(&mut self, batch: Vec<Msg>, cx: &mut Context<Self>) {
+        let mut rows = Vec::new();
+        let mut redraw = false;
+        for m in batch {
+            match m {
+                Msg::Thumb(d) => {
+                    if let Some(old) = self.thumbs.insert(d) {
+                        cx.drop_image(old, None);
+                    }
+                    redraw = true;
+                }
+                Msg::Event(api::Event::Change(v)) => rows.push(v),
+                Msg::Event(api::Event::Thumb(id)) => self.thumbs.retry(&id),
+                Msg::Event(api::Event::Resync) => {
+                    self.lib.head = 0;
+                    self.connect(cx);
+                }
+                Msg::Event(api::Event::Hello(head)) => {
+                    if matches!(self.status, Status::Offline(_)) {
+                        self.status = Status::Ready;
+                        redraw = true;
+                    }
+                    if head < self.lib.head {
+                        // The server's log is behind our copy (another library): start over.
+                        self.lib.head = 0;
+                        self.connect(cx);
+                    }
+                }
+                Msg::Event(api::Event::Scan) => {}
+                Msg::Event(api::Event::Disconnected) => {
+                    if !matches!(self.status, Status::Offline(_)) {
+                        self.status = Status::Offline("Lost the connection to the library; reconnecting…".into());
+                        redraw = true;
+                    }
+                }
+            }
+        }
+        if !rows.is_empty() {
+            if matches!(self.status, Status::Offline(_)) {
+                self.status = Status::Ready;
+            }
+            self.apply_changes(rows, cx);
+            return;
+        }
+        if redraw {
+            cx.notify();
+        }
+    }
+
+    fn apply_changes(&mut self, rows: Vec<serde_json::Value>, cx: &mut Context<Self>) {
+        if rows.is_empty() {
+            return;
+        }
+        let follow = self.lib.apply(&rows);
+        self.view_dirty = true;
+        self.cache_dirty = true;
+        if !follow.fetch.is_empty() {
+            let ids = follow.fetch;
+            cx.spawn(async move |this, cx| {
+                if let Ok(items) = cx.background_executor().spawn(async move { api::items(&ids) }).await {
+                    let _ = this.update(cx, |t, cx| {
+                        t.lib.upsert(items);
+                        t.view_dirty = true;
+                        t.cache_dirty = true;
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------ view
+
+    /// Recomputes what is shown after the library, scope or source changed. Keeps the
+    /// selection of photos still shown.
+    pub fn refresh_view(&mut self) {
+        if !self.view_dirty {
+            return;
+        }
+        self.view_dirty = false;
+        self.view = self.lib.view(self.scope, self.source);
+        self.view_gen += 1;
+        let shown: HashSet<&str> = self.view.iter().map(|&i| self.lib.items[i].id.as_str()).collect();
+        self.sel.retain(|id| shown.contains(id.as_str()));
+        if self.cursor.is_some_and(|c| c >= self.view.len()) {
+            self.cursor = None;
+        }
+        self.cards = self.make_cards();
+        self.layout_key = None;
+    }
+
+    fn make_cards(&self) -> Vec<Card> {
+        let key = |it: &Item| -> String {
+            match self.level {
+                Level::Years => it.year_key().to_string(),
+                _ => it.month_key().to_string(),
+            }
+        };
+        let mut out: Vec<Card> = Vec::new();
+        for (pos, &i) in self.view.iter().enumerate() {
+            let it = &self.lib.items[i];
+            let k = key(it);
+            match out.last_mut() {
+                Some(c) if c.key == k => {
+                    c.count += 1;
+                    let best = &self.lib.items[c.item];
+                    if (it.favorite, it.rating) > (best.favorite, best.rating) {
+                        c.item = i;
+                    }
+                }
+                _ => out.push(Card { key: k, count: 1, item: i, first: pos }),
+            }
+        }
+        out
+    }
+
+    pub fn item_at(&self, pos: usize) -> Option<&Item> {
+        self.view.get(pos).map(|&i| &self.lib.items[i])
+    }
+
+    /// Lays the grid out for `width` if anything changed; applies a pending zoom anchor.
+    pub fn ensure_layout(&mut self, width: f32, height: f32) {
+        self.refresh_view();
+        let key = (width.round() as i32, (self.tile * 4.0).round() as i32, self.arrange, self.level, self.view_gen);
+        if self.layout_key == Some(key) {
+            return;
+        }
+        self.layout_key = Some(key);
+        let base = layout::Params {
+            width,
+            tile: self.tile,
+            tile_aspect: 1.0,
+            gap: 2.0,
+            pad: 14.0,
+            header_h: 44.0,
+            top: lumen_ui::theme::TOOLBAR_H + 4.0,
+            bottom: 24.0,
+        };
+        self.layout = match self.level {
+            Level::All => {
+                let aspects: Vec<f32> = self.view.iter().map(|&i| self.lib.items[i].aspect()).collect();
+                let months = self.tile < MONTH_SECTIONS_BELOW;
+                let secs = layout::sections_by(self.view.iter().map(|&i| {
+                    let it = &self.lib.items[i];
+                    if months {
+                        it.month_key()
+                    } else {
+                        it.day_key()
+                    }
+                }));
+                let p = layout::Params { header_h: if months { 40.0 } else { 44.0 }, ..base };
+                layout::build(&aspects, secs, self.arrange, p)
+            }
+            Level::Months | Level::Years => {
+                let years = self.level == Level::Years;
+                let p = layout::Params {
+                    tile: if years { 240.0 } else { 220.0 },
+                    tile_aspect: if years { 1.5 } else { 1.0 },
+                    gap: 14.0,
+                    pad: 20.0,
+                    header_h: 0.0,
+                    ..base
+                };
+                let n = self.cards.len();
+                let one = vec![layout::Section { key: String::new(), start: 0, len: n }];
+                layout::build(&vec![1.0; n], one, Arrange::Square, p)
+            }
+        };
+        if let Some((pos, fx, fy, py)) = self.pending_anchor.take() {
+            if let Some(r) = self.layout.rect(pos) {
+                let off = (r.y + fy * r.h - py).clamp(0.0, (self.layout.height - height).max(0.0));
+                let _ = fx;
+                self.scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-off)));
+            }
+        }
+    }
+
+    pub fn scroll_y(&self) -> f32 {
+        -f32::from(self.scroll.offset().y)
+    }
+
+    /// Zooms All Photos by `factor` around a point of the viewport (None: its centre). Past the
+    /// smallest tile it moves out to Months (then Years); Months/Years zoom in back.
+    pub fn zoom(&mut self, factor: f32, at: Option<(f32, f32)>, cx: &mut Context<Self>) {
+        let vp = self.viewport.get();
+        let (px, py) = at.unwrap_or((vp.w / 2.0, vp.h / 2.0));
+        let content = (px, py + self.scroll_y());
+        match self.level {
+            Level::All => {
+                let next = (self.tile * factor).clamp(MIN_TILE, MAX_TILE);
+                if factor < 1.0 && self.tile <= MIN_TILE + 0.5 {
+                    // Out to Months, keeping the month under the pointer in view.
+                    let pos = self.layout.nearest(content.0, content.1);
+                    self.set_level(Level::Months, cx);
+                    if let Some(pos) = pos {
+                        if let Some(ci) = self.cards.iter().rposition(|c| c.first <= pos) {
+                            self.pending_anchor = Some((ci, 0.5, 0.5, py));
+                        }
+                    }
+                    return;
+                }
+                if (next - self.tile).abs() < 0.01 {
+                    return;
+                }
+                if let Some(pos) = self.layout.hit(content.0, content.1).or_else(|| self.layout.nearest(content.0, content.1)) {
+                    if let Some(r) = self.layout.rect(pos) {
+                        let fy = ((content.1 - r.y) / r.h).clamp(0.0, 1.0);
+                        let fx = ((content.0 - r.x) / r.w).clamp(0.0, 1.0);
+                        self.pending_anchor = Some((pos, fx, fy, py));
+                    }
+                }
+                self.start_tile_animation();
+                self.tile = next;
+                self.remember();
+            }
+            Level::Months | Level::Years => {
+                // Card levels zoom in steps: a deliberate gesture moves a level.
+                let hit = self.layout.hit(content.0, content.1).or_else(|| self.layout.nearest(content.0, content.1));
+                if factor > 1.06 {
+                    match self.level {
+                        Level::Years => {
+                            let first = hit.and_then(|ci| self.cards.get(ci)).map(|c| c.first);
+                            self.set_level(Level::Months, cx);
+                            if let Some(f) = first {
+                                if let Some(ci) = self.cards.iter().position(|c| c.first >= f) {
+                                    self.pending_anchor = Some((ci, 0.5, 0.5, py));
+                                }
+                            }
+                        }
+                        _ => {
+                            let first = hit.and_then(|ci| self.cards.get(ci)).map(|c| c.first);
+                            self.set_level(Level::All, cx);
+                            if let Some(f) = first {
+                                self.pending_anchor = Some((f, 0.5, 0.0, py.min(200.0)));
+                            }
+                        }
+                    }
+                } else if factor < 0.94 && self.level == Level::Months {
+                    let first = hit.and_then(|ci| self.cards.get(ci)).map(|c| c.first);
+                    self.set_level(Level::Years, cx);
+                    if let Some(f) = first {
+                        if let Some(ci) = self.cards.iter().rposition(|c| c.first <= f) {
+                            self.pending_anchor = Some((ci, 0.5, 0.5, py));
+                        }
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn set_level(&mut self, level: Level, cx: &mut Context<Self>) {
+        if level == self.level {
+            return;
+        }
+        self.level = level;
+        if level == Level::All && self.tile <= MIN_TILE + 1.0 {
+            self.tile = 64.0;
+        }
+        self.cards = self.make_cards();
+        self.layout_key = None;
+        self.level_t0 = Instant::now();
+        self.anim_from.clear();
+        self.anim_t0 = None;
+        self.cursor = None;
+        self.scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
+        cx.notify();
+    }
+
+    /// Tiles glide from where they are drawn now to their new places.
+    fn start_tile_animation(&mut self) {
+        if lumen_motion::reduced_motion() {
+            return;
+        }
+        self.anim_from = self.drawn.clone();
+        self.anim_t0 = Some(Instant::now());
+    }
+
+    pub fn set_arrange(&mut self, a: Arrange, cx: &mut Context<Self>) {
+        if a == self.arrange {
+            return;
+        }
+        let vp = self.viewport.get();
+        let content_y = self.scroll_y() + vp.h / 3.0;
+        if let Some(pos) = self.layout.nearest(vp.w / 2.0, content_y) {
+            self.pending_anchor = Some((pos, 0.5, 0.0, vp.h / 3.0));
+        }
+        self.start_tile_animation();
+        self.arrange = a;
+        self.remember();
+        cx.notify();
+    }
+
+    pub fn set_scope(&mut self, s: Scope, cx: &mut Context<Self>) {
+        if s == self.scope {
+            return;
+        }
+        self.scope = s;
+        self.sel.clear();
+        self.cursor = None;
+        self.view_dirty = true;
+        self.confirm_trash = None;
+        if self.level != Level::All {
+            self.level = Level::All;
+        }
+        self.scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
+        cx.notify();
+    }
+
+    pub fn set_source(&mut self, s: Source, cx: &mut Context<Self>) {
+        if s == self.source {
+            return;
+        }
+        self.source = s;
+        self.view_dirty = true;
+        self.remember();
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------ selection
+
+    pub fn click(&mut self, pos: usize, ev: &gpui::ClickEvent, cx: &mut Context<Self>) {
+        self.notice = None;
+        self.confirm_trash = None;
+        if self.level != Level::All {
+            // A card opens its month (or year) in All Photos.
+            if let Some(c) = self.cards.get(pos).cloned() {
+                let target = if self.level == Level::Years { Level::Months } else { Level::All };
+                self.set_level(target, cx);
+                let ci = if target == Level::Months { self.cards.iter().position(|k| k.first >= c.first) } else { Some(c.first) };
+                if let Some(p) = ci {
+                    self.pending_anchor = Some((p, 0.5, 0.0, 120.0));
+                }
+            }
+            return;
+        }
+        let Some(id) = self.item_at(pos).map(|i| i.id.clone()) else { return };
+        let m = ev.modifiers();
+        if ev.click_count() >= 2 && !m.control && !m.shift {
+            self.sel = HashSet::from([id]);
+            self.cursor = Some(pos);
+            self.open_selected(cx);
+        } else if m.control {
+            if !self.sel.remove(&id) {
+                self.sel.insert(id);
+            }
+            self.cursor = Some(pos);
+            self.anchor = Some(pos);
+        } else if m.shift {
+            let a = self.anchor.or(self.cursor).unwrap_or(pos);
+            self.select_range(a, pos);
+            self.cursor = Some(pos);
+        } else {
+            self.sel = HashSet::from([id]);
+            self.cursor = Some(pos);
+            self.anchor = Some(pos);
+        }
+        cx.notify();
+    }
+
+    fn select_range(&mut self, a: usize, b: usize) {
+        let (lo, hi) = (a.min(b), a.max(b));
+        self.sel = (lo..=hi).filter_map(|p| self.item_at(p).map(|i| i.id.clone())).collect();
+    }
+
+    pub fn selected_ids(&self) -> Vec<String> {
+        // In view order, so batch operations read naturally.
+        self.view.iter().map(|&i| &self.lib.items[i].id).filter(|id| self.sel.contains(*id)).cloned().collect()
+    }
+
+    fn step(&mut self, dir: Dir, extend: bool, cx: &mut Context<Self>) {
+        if self.level != Level::All || self.view.is_empty() {
+            return;
+        }
+        let next = match self.cursor {
+            None => Some(0),
+            Some(c) => self.layout.neighbour(c, dir),
+        };
+        let Some(next) = next else { return };
+        if extend {
+            let a = self.anchor.or(self.cursor).unwrap_or(next);
+            self.anchor = Some(a);
+            self.select_range(a, next);
+        } else if let Some(id) = self.item_at(next).map(|i| i.id.clone()) {
+            self.sel = HashSet::from([id]);
+            self.anchor = Some(next);
+        }
+        self.cursor = Some(next);
+        self.reveal(next);
+        cx.notify();
+    }
+
+    /// Scrolls so `pos` is fully in view.
+    fn reveal(&mut self, pos: usize) {
+        let Some(r) = self.layout.rect(pos) else { return };
+        let vp = self.viewport.get();
+        let top = self.scroll_y();
+        let head = lumen_ui::theme::TOOLBAR_H + 8.0;
+        let off = if r.y - head < top {
+            r.y - head - 40.0
+        } else if r.y + r.h > top + vp.h {
+            r.y + r.h - vp.h + 12.0
+        } else {
+            return;
+        };
+        self.scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-off.max(0.0))));
+    }
+
+    /// For now Open shows the file in the system's viewer (the in-app viewer is A2).
+    fn open_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.cursor.and_then(|c| self.item_at(c)).and_then(|i| i.path.clone()) else { return };
+        cx.background_executor()
+            .spawn(async move {
+                let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+            })
+            .detach();
+    }
+
+    // ------------------------------------------------------------ edits
+
+    /// Runs a write against the server for the selection; the change comes back through the
+    /// event stream and updates the view (applied locally at once too, for snappiness).
+    fn write(&mut self, local: impl Fn(&mut Item), call: impl FnOnce(Vec<String>) -> Result<(), api::ApiError> + Send + 'static, cx: &mut Context<Self>) {
+        let ids = self.selected_ids();
+        if ids.is_empty() {
+            return;
+        }
+        for id in &ids {
+            if let Some(&i) = self.view.iter().find(|&&i| self.lib.items[i].id == *id) {
+                local(&mut self.lib.items[i]);
+            }
+        }
+        self.view_dirty = true;
+        self.cache_dirty = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { call(ids) }).await;
+            if let Err(e) = res {
+                let _ = this.update(cx, |t, cx| {
+                    t.notice = Some(e.to_string());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn rate(&mut self, r: i32, cx: &mut Context<Self>) {
+        self.write(move |it| it.rating = r, move |ids| api::set_rating(&ids, r), cx);
+    }
+
+    fn on_favorite(&mut self, _: &Favorite, _: &mut Window, cx: &mut Context<Self>) {
+        // Favourite all unless all already are (then unfavourite), as Photos does.
+        let ids = self.selected_ids();
+        let all = !ids.is_empty() && ids.iter().all(|id| self.lib.get(id).is_some_and(|i| i.favorite));
+        let to = !all;
+        self.write(move |it| it.favorite = to, move |ids| api::set_flags(&ids, Some(to), None), cx);
+    }
+
+    fn on_hide(&mut self, _: &Hide, _: &mut Window, cx: &mut Context<Self>) {
+        let to = self.scope != Scope::Hidden;
+        self.write(move |it| it.hidden = to, move |ids| api::set_flags(&ids, None, Some(to)), cx);
+    }
+
+    fn on_reject(&mut self, _: &Reject, _: &mut Window, cx: &mut Context<Self>) {
+        let to = if self.scope == Scope::Rejected { 0 } else { -1 };
+        self.rate(to, cx);
+    }
+
+    fn on_trash(&mut self, _: &Trash, _: &mut Window, cx: &mut Context<Self>) {
+        if self.scope == Scope::Deleted {
+            return;
+        }
+        let ids = self.selected_ids();
+        if ids.is_empty() {
+            return;
+        }
+        let force = self.confirm_trash.as_ref().is_some_and(|c| *c == ids);
+        self.confirm_trash = None;
+        cx.spawn(async move |this, cx| {
+            let ids2 = ids.clone();
+            let res = cx.background_executor().spawn(async move { api::trash(&ids2, force) }).await;
+            let _ = this.update(cx, |t, cx| {
+                match res {
+                    Ok(api::TrashResult::Done { failed }) => {
+                        t.notice = (failed > 0).then(|| format!("{failed} couldn't be moved to the trash"));
+                        t.sel.clear();
+                    }
+                    Ok(api::TrashResult::Published(p)) => {
+                        t.notice = Some(format!(
+                            "{} of these {} in a published gallery. Press Delete again to move them to Recently Deleted anyway (the gallery keeps them).",
+                            p.len(),
+                            if p.len() == 1 { "is" } else { "are" }
+                        ));
+                        t.confirm_trash = Some(ids);
+                    }
+                    Err(e) => t.notice = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn on_restore(&mut self, _: &Restore, _: &mut Window, cx: &mut Context<Self>) {
+        if self.scope != Scope::Deleted {
+            return;
+        }
+        self.write(
+            |it| it.deleted_at = None,
+            |ids| match api::restore(&ids) {
+                Ok(0) => Ok(()),
+                Ok(n) => Err(api::ApiError::Bad(format!("{n} couldn't be put back"))),
+                Err(e) => Err(e),
+            },
+            cx,
+        );
+    }
+
+    pub fn resized(&mut self, w: f32, h: f32) {
+        if (w, h) != self.win_size {
+            self.win_size = (w, h);
+            self.remember();
+        }
+    }
+}
+
+impl Photos {
+    fn on_select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        if self.level == Level::All {
+            self.sel = self.view.iter().map(|&i| self.lib.items[i].id.clone()).collect();
+            cx.notify();
+        }
+    }
+    fn on_deselect(&mut self, _: &Deselect, _: &mut Window, cx: &mut Context<Self>) {
+        self.sel.clear();
+        self.confirm_trash = None;
+        self.notice = None;
+        cx.notify();
+    }
+    fn on_up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(Dir::Up, false, cx)
+    }
+    fn on_down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(Dir::Down, false, cx)
+    }
+    fn on_left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(Dir::Left, false, cx)
+    }
+    fn on_right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(Dir::Right, false, cx)
+    }
+    fn on_select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(Dir::Up, true, cx)
+    }
+    fn on_select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(Dir::Down, true, cx)
+    }
+    fn on_select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(Dir::Left, true, cx)
+    }
+    fn on_select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(Dir::Right, true, cx)
+    }
+    fn on_zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {
+        self.zoom(1.25, None, cx)
+    }
+    fn on_zoom_out(&mut self, _: &ZoomOut, _: &mut Window, cx: &mut Context<Self>) {
+        self.zoom(0.8, None, cx)
+    }
+    fn on_years(&mut self, _: &LevelYears, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_level(Level::Years, cx)
+    }
+    fn on_months(&mut self, _: &LevelMonths, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_level(Level::Months, cx)
+    }
+    fn on_all(&mut self, _: &LevelAll, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_level(Level::All, cx)
+    }
+    fn on_toggle_arrange(&mut self, _: &ToggleArrange, _: &mut Window, cx: &mut Context<Self>) {
+        let a = if self.arrange == Arrange::Square { Arrange::Justified } else { Arrange::Square };
+        self.set_arrange(a, cx)
+    }
+    fn on_open(&mut self, _: &Open, _: &mut Window, cx: &mut Context<Self>) {
+        self.open_selected(cx)
+    }
+    fn on_close(&mut self, _: &Close, window: &mut Window, _: &mut Context<Self>) {
+        settings::save(&self.settings());
+        window.remove_window();
+    }
+}
+
+macro_rules! rate_actions {
+    ($($a:ident => $n:expr),*) => {
+        impl Photos { $(
+            #[allow(non_snake_case)]
+            fn $a(&mut self, _: &$a, _: &mut Window, cx: &mut Context<Self>) { self.rate($n, cx) }
+        )* }
+    };
+}
+rate_actions!(Rate0 => 0, Rate1 => 1, Rate2 => 2, Rate3 => 3, Rate4 => 4, Rate5 => 5);
+
+fn bind_keys(cx: &mut App) {
+    let c = Some("Photos");
+    cx.bind_keys([
+        KeyBinding::new("ctrl-a", SelectAll, c),
+        KeyBinding::new("escape", Deselect, c),
+        KeyBinding::new("up", Up, c),
+        KeyBinding::new("down", Down, c),
+        KeyBinding::new("left", Left, c),
+        KeyBinding::new("right", Right, c),
+        KeyBinding::new("shift-up", SelectUp, c),
+        KeyBinding::new("shift-down", SelectDown, c),
+        KeyBinding::new("shift-left", SelectLeft, c),
+        KeyBinding::new("shift-right", SelectRight, c),
+        KeyBinding::new("ctrl-=", ZoomIn, c),
+        KeyBinding::new("ctrl-+", ZoomIn, c),
+        KeyBinding::new("ctrl--", ZoomOut, c),
+        KeyBinding::new("ctrl-1", LevelYears, c),
+        KeyBinding::new("ctrl-2", LevelMonths, c),
+        KeyBinding::new("ctrl-3", LevelAll, c),
+        KeyBinding::new("ctrl-j", ToggleArrange, c),
+        KeyBinding::new(".", Favorite, c),
+        KeyBinding::new("ctrl-l", Hide, c),
+        KeyBinding::new("x", Reject, c),
+        KeyBinding::new("0", Rate0, c),
+        KeyBinding::new("1", Rate1, c),
+        KeyBinding::new("2", Rate2, c),
+        KeyBinding::new("3", Rate3, c),
+        KeyBinding::new("4", Rate4, c),
+        KeyBinding::new("5", Rate5, c),
+        KeyBinding::new("delete", Trash, c),
+        KeyBinding::new("ctrl-backspace", Trash, c),
+        KeyBinding::new("ctrl-r", Restore, c),
+        KeyBinding::new("enter", Open, c),
+        KeyBinding::new("space", Open, c),
+        KeyBinding::new("ctrl-w", Close, c),
+        KeyBinding::new("ctrl-q", Quit, None),
+    ]);
+}
+
+fn main() {
+    let saved = settings::load();
+    let (w, h) = saved.size;
+    lumen_ui::app::application().run(move |cx: &mut App| {
+        bind_keys(cx);
+        lumen_ui::app::init(cx);
+        lumen_ui::menu::bind_keys(cx);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        let options = lumen_ui::app::window_options("dev.lumen.Photos", w, h, cx);
+        cx.open_window(options, move |window, cx| {
+            cx.new(|cx| {
+                lumen_ui::app::watch_appearance(window);
+                let p = Photos::new(cx);
+                window.focus(&p.focus, cx);
+                cx.observe_window_bounds(window, |this: &mut Photos, window, _| {
+                    let s = window.window_bounds().get_bounds().size;
+                    if !window.is_maximized() && !window.is_fullscreen() {
+                        this.resized(f32::from(s.width), f32::from(s.height));
+                    }
+                })
+                .detach();
+                p
+            })
+        })
+        .detach();
+        cx.activate(true);
+    });
+}
