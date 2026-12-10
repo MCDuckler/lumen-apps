@@ -5,10 +5,16 @@ set -e
 here="$(cd "$(dirname "$0")" && pwd)"
 bin="$HOME/.local/bin"; apps="$HOME/.local/share/applications"
 icons="$HOME/.local/share/icons/hicolor/scalable/apps"
-install -Dm755 "$here/target/release/lumen-files" "$bin/lumen-files"
-mkdir -p "$apps" "$icons"
-sed "s|@BIN@|$bin|" "$here/data/dev.lumen.Files.desktop" > "$apps/dev.lumen.Files.desktop"
-install -Dm644 "$here/data/icons/dev.lumen.Files.svg" "$icons/dev.lumen.Files.svg"
+mkdir -p "$bin" "$apps" "$icons"
+for pair in files:Files settings:Settings; do
+    name="lumen-${pair%%:*}"; id="dev.lumen.${pair##*:}"
+    [ -x "$here/target/release/$name" ] || { echo "skipped $name (not built)"; continue; }
+    # Copied next to the old binary, then renamed over it: a running copy keeps working.
+    install -Dm755 "$here/target/release/$name" "$bin/.$name.new"
+    mv -f "$bin/.$name.new" "$bin/$name"
+    sed "s|@BIN@|$bin|" "$here/data/$id.desktop" > "$apps/$id.desktop"
+    install -Dm644 "$here/data/icons/$id.svg" "$icons/$id.svg"
+    echo "installed $name"
+done
 gtk-update-icon-cache -q -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
 update-desktop-database -q "$apps" 2>/dev/null || true
-echo "installed lumen-files"

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=System Settings
+GenericName=Settings
+Comment=Wi-Fi, Bluetooth, sound, displays, battery, storage and everything else about Lumen
+Exec=@BIN@/lumen-settings %u
+Icon=dev.lumen.Settings
+Terminal=false
+Categories=Settings;System;
+Keywords=preferences;settings;control;wifi;bluetooth;display;sound;battery;storage;disk;
+StartupWMClass=dev.lumen.Settings
+MimeType=x-scheme-handler/lumen-settings;

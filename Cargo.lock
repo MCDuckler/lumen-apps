@@ -2805,6 +2805,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "lumen-settings"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dirs 6.0.0",
+ "futures",
+ "gpui",
+ "lumen-status",
+ "lumen-ui",
+ "md-5",
+ "rayon",
+ "serde_json",
+ "zbus 5.19.0",
+]
+
+[[package]]
+name = "lumen-status"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "lumen-ui"
 version = "0.1.0"
 dependencies = [

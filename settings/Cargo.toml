@@ -1,0 +1,23 @@
+[package]
+name = "lumen-settings"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Lumen System Settings: a standalone settings app (macOS Tahoe style)"
+
+[[bin]]
+name = "lumen-settings"
+path = "src/main.rs"
+
+[dependencies]
+lumen-ui = { path = "../ui" }
+# Shared with Lumen's menu bar and Control Center (path: lumen-apps sits next to lumen).
+lumen-status = { path = "../../lumen/crates/lumen-status" }
+gpui = { git = "https://github.com/zed-industries/zed", rev = "9c4be0217f90527a842a388200f8ef0bd88dacdd", package = "gpui" }
+futures = "0.3"
+serde_json = "1"
+dirs = "6"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+rayon = "1"
+md-5 = "0.11"
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
