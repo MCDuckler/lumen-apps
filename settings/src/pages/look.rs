@@ -135,8 +135,60 @@ pub fn wallpaper(s: &mut Settings, window: &mut Window, cx: &mut Context<Setting
             row("How much", slide("wall-strength", strength, 200., window, cx, |t, v, _| t.conf.set("wall_strength", &format!("{v:.2}")))).into_any_element(),
             row("On battery", conf_seg("wall_battery", &[("As on power", "full"), ("Calm", "calm"), ("Still", "still")], "calm", s, window, cx)).into_any_element(),
         ]));
+        let size: f32 = s.conf.num("wall_size", 1.0);
+        let speed: f32 = s.conf.num("wall_speed", 1.0);
+        col = col.child(section("Look")).child(rows(vec![
+            row("Style", conf_seg("wall_style", &[("Classic", "classic"), ("Rings", "rings"), ("Eclipse", "eclipse"), ("Bloom", "bloom"), ("Rays", "rays")], "classic", s, window, cx)).into_any_element(),
+            row_sub("Colours", palette_name(&s.conf.str("wall_colours", "gnome")), palette_row(s, cx)).into_any_element(),
+            row_sub("Grain", "The dither's dots", conf_seg("wall_grain", &[("Fine", "fine"), ("Classic", "classic"), ("Chunky", "chunky"), ("Smooth", "smooth")], "classic", s, window, cx)).into_any_element(),
+            row("Sun", conf_seg("wall_sun", &[("Low", "low"), ("Centre", "centre"), ("High", "high")], "low", s, window, cx)).into_any_element(),
+            row("Size", slide("wall-size", ((size - 0.4) / 2.1).clamp(0.0, 1.0), 200., window, cx, |t, v, _| t.conf.set("wall_size", &format!("{:.2}", 0.4 + v * 2.1)))).into_any_element(),
+            row_sub("Drift speed", "Without music", slide("wall-speed", (speed / 2.0).clamp(0.0, 1.0), 200., window, cx, |t, v, _| t.conf.set("wall_speed", &format!("{:.2}", v * 2.0)))).into_any_element(),
+        ]));
+        col = col.child(section("Music")).child(rows(vec![
+            row_sub("Beat", "Classic is the first live sun: soft, a wave a bar", conf_seg("wall_beat", &[("Classic", "classic"), ("Lively", "lively"), ("Punchy", "punchy")], "lively", s, window, cx)).into_any_element(),
+        ]));
+        col = col.child(note("Lively and Punchy follow WetOwl's beats at any tempo; other players only make the sun breathe."));
     }
     col.child(note("Pictures come from ~/Pictures/Wallpapers and /usr/share/backgrounds.")).into_any_element()
+}
+
+/// The sun's colours: (value, name, swatch gradient dark..light; None = the accent).
+const PALETTES: [(&str, &str, Option<[u32; 2]>); 8] = [
+    ("gnome", "GNOME's colours", Some([0xfe8768, 0x52003a])),
+    ("accent", "The accent colour", None),
+    ("record", "The cover of what plays", Some([0x3a7bd5, 0xd04b98])),
+    ("ember", "Ember", Some([0xffd98a, 0x6a0f22])),
+    ("ocean", "Ocean", Some([0xdcfbff, 0x0c3d72])),
+    ("dusk", "Dusk", Some([0xffd6e4, 0x45166e])),
+    ("aurora", "Aurora", Some([0xeeffdc, 0x0b4f3e])),
+    ("mono", "Mono", Some([0xfafafa, 0x3a3a3a])),
+];
+
+fn palette_name(v: &str) -> &'static str {
+    PALETTES.iter().find(|p| p.0 == v).map(|p| p.1).unwrap_or(PALETTES[0].1)
+}
+
+fn palette_row(s: &Settings, cx: &mut Context<Settings>) -> AnyElement {
+    let cur = s.conf.str("wall_colours", "gnome");
+    let mut d = div().flex().gap(px(8.));
+    for (value, _, stops) in PALETTES {
+        let [a, b] = stops.unwrap_or([pal().accent, pal().accent]);
+        d = d.child(
+            div()
+                .id(gpui::SharedString::from(format!("wall-colours-{value}")))
+                .size(px(20.))
+                .rounded_full()
+                .bg(gpui::linear_gradient(180., gpui::linear_color_stop(rgb(a), 0.), gpui::linear_color_stop(rgb(b), 1.)))
+                .cursor_pointer()
+                .when(cur == value, |d| d.border_2().border_color(rgb(pal().text)))
+                .on_click(cx.listener(move |t, _, _, cx| {
+                    t.conf.set("wall_colours", value);
+                    cx.notify();
+                })),
+        );
+    }
+    d.into_any_element()
 }
 
 pub fn dock(s: &mut Settings, window: &mut Window, cx: &mut Context<Settings>) -> AnyElement {
