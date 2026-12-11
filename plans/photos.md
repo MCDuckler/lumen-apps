@@ -225,9 +225,14 @@ grouped "N copies"), tile context menu, undo/redo (Ctrl+Z / Ctrl+Shift+Z, Ctrl+Y
 favourite, hide, delete, recover and album membership, toasts with Undo, dragging photos out of
 the window hands other apps the original files (RAWs left out). Root key context switches to
 `PhotosSheet` while a sheet is open so letter shortcuts never fire while typing.
-Still to do: Recent Days, Recently Imported (needs an imports endpoint with photo ids), smart
-albums (server table), album folders + reorder, Hidden behind auth, rotate `[` `]`, cull mode +
-burst stacks, duplicate merge, copy/paste adjustments.
+**Part 2 built 2026-12-11** (no server changes needed): cull mode (Ctrl+K: viewer + filmstrip,
+0–5/X/. rate and move on, U = only unrated, hint line with unrated count), filmstrip in the viewer
+(F) with stars/reject/favourite marks, rotate `[` `]` (recipe `rotation`, undoable), Copy / Paste
+Adjustments (Ctrl+Shift+C / V; `/edits/batch` merge without crop, rotation, export; undo restores
+each photo's own recipe or clears it), Recently Imported (one section per card/upload batch from
+`/import` + its sessions). Headless-verified on scratch.
+Still to do: smart albums (server table), album folders + reorder, Hidden behind auth, burst
+stacks, duplicate merge, Recent Days.
 - [ ] Sidebar (Tahoe Photos): Library · Collections (Recent Days, Favourites, Recently
       Imported (by import batch), Screenshots, Videos, RAW, Edited, Rejected, Duplicates,
       Hidden (auth: password/PAM like lumen-lock), Recently Deleted) · Albums · Smart Albums ·

@@ -24,7 +24,7 @@ actions!(
         ZoomOut, LevelYears, LevelMonths, LevelAll, ToggleArrange, Favorite, Hide, Reject, Rate0, Rate1, Rate2,
         Rate3, Rate4, Rate5, Trash, Restore, Open, Close, Quit, ToggleZoom, ToggleInfo, EditPhoto, NewAlbum,
         AddToAlbum, RemoveFromAlbum, RenameAlbum, DeleteAlbum, Undo, Redo, ShowInFiles, TrashForce, SheetConfirm,
-        SheetCancel
+        SheetCancel, RotateLeft, RotateRight, CopyAdjustments, PasteAdjustments, Cull, ToggleStrip, ToggleUnrated
     ]
 );
 
@@ -106,6 +106,8 @@ pub struct Photos {
     pub viewer: Option<viewer::Viewer>,
     /// The info pane was open last time (the next photo opens with it).
     pub viewer_info: bool,
+    /// The filmstrip was showing last time.
+    pub viewer_strip: bool,
     pub previews: viewer::Previews,
     pub org: organize::Organize,
     /// Section keys per position when the view has its own grouping (duplicates).
@@ -153,6 +155,7 @@ impl Photos {
             cache_dirty: false,
             viewer: None,
             viewer_info: false,
+            viewer_strip: false,
             previews: Default::default(),
             org: Default::default(),
             group_keys: None,
@@ -381,6 +384,18 @@ impl Photos {
                 let v = self.lib.view_members(self.scope, &flat, true, Source::All);
                 let group_of: HashMap<&str, usize> = groups.iter().enumerate().flat_map(|(g, ids)| ids.iter().map(move |id| (id.as_str(), g))).collect();
                 self.group_keys = Some(v.iter().map(|&i| format!("dup:{}", group_of.get(self.lib.items[i].id.as_str()).copied().unwrap_or(0))).collect());
+                v
+            }
+            Scope::Imported => {
+                let batches = self.org.imports.clone().unwrap_or_default();
+                let mut v = Vec::new();
+                let mut keys = Vec::new();
+                for (b, (_, _, ids)) in batches.iter().enumerate() {
+                    let part = self.lib.view_members(self.scope, ids, false, self.source);
+                    keys.extend(std::iter::repeat_n(format!("imp:{b}"), part.len()));
+                    v.extend(part);
+                }
+                self.group_keys = Some(keys);
                 v
             }
             s => self.lib.view(s, self.source),
@@ -612,6 +627,7 @@ impl Photos {
         match s {
             Scope::Album(id) if !self.org.members.contains_key(&id) => self.load_members(id, cx),
             Scope::Duplicates => self.load_duplicates(cx),
+            Scope::Imported => self.load_imports(cx),
             _ => {}
         }
         self.sel.clear();
@@ -767,6 +783,16 @@ impl Photos {
     }
 
     pub fn rate(&mut self, r: i32, cx: &mut Context<Self>) {
+        let culling = self.viewer.as_ref().is_some_and(|v| v.cull);
+        self.rate_only(r, cx);
+        // Culling moves on, unless the photo leaves the view (a reject outside Rejected): the
+        // next one then takes its place by itself.
+        if culling && !(r < 0 && self.scope != Scope::Rejected) {
+            self.cull_advance(cx);
+        }
+    }
+
+    fn rate_only(&mut self, r: i32, cx: &mut Context<Self>) {
         let old: Vec<(String, i32)> = self.selected_ids().into_iter().filter_map(|id| Some((id.clone(), self.lib.get(&id)?.rating))).collect();
         if !old.is_empty() {
             self.record(organize::Op::Rating(old));
@@ -984,6 +1010,28 @@ impl Photos {
         let a = if self.arrange == Arrange::Square { Arrange::Justified } else { Arrange::Square };
         self.set_arrange(a, cx)
     }
+    fn on_rotate_left(&mut self, _: &RotateLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.rotate(-90, cx)
+    }
+    fn on_rotate_right(&mut self, _: &RotateRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.rotate(90, cx)
+    }
+    fn on_copy_adjustments(&mut self, _: &CopyAdjustments, _: &mut Window, cx: &mut Context<Self>) {
+        self.copy_adjustments(cx)
+    }
+    fn on_paste_adjustments(&mut self, _: &PasteAdjustments, _: &mut Window, cx: &mut Context<Self>) {
+        self.paste_adjustments(cx)
+    }
+    fn on_cull(&mut self, _: &Cull, _: &mut Window, cx: &mut Context<Self>) {
+        self.open_cull(cx)
+    }
+    fn on_toggle_strip(&mut self, _: &ToggleStrip, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_strip(cx)
+    }
+    fn on_toggle_unrated(&mut self, _: &ToggleUnrated, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_unrated(cx)
+    }
+
     fn on_new_album(&mut self, _: &NewAlbum, _: &mut Window, cx: &mut Context<Self>) {
         self.start_new_album(cx)
     }
@@ -1093,6 +1141,13 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("delete", Trash, c),
         KeyBinding::new("shift-delete", TrashForce, c),
         KeyBinding::new("ctrl-n", NewAlbum, c),
+        KeyBinding::new("[", RotateLeft, c),
+        KeyBinding::new("]", RotateRight, c),
+        KeyBinding::new("ctrl-shift-c", CopyAdjustments, c),
+        KeyBinding::new("ctrl-shift-v", PasteAdjustments, c),
+        KeyBinding::new("ctrl-k", Cull, c),
+        KeyBinding::new("f", ToggleStrip, c),
+        KeyBinding::new("u", ToggleUnrated, c),
         KeyBinding::new("ctrl-shift-a", AddToAlbum, c),
         KeyBinding::new("ctrl-z", Undo, c),
         KeyBinding::new("ctrl-shift-z", Redo, c),

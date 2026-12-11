@@ -31,6 +31,9 @@ const PREVIEW_PX: u32 = 2048;
 const KEEP: usize = 7;
 /// Floating controls hide this long after the pointer last moved.
 const IDLE: Duration = Duration::from_millis(2200);
+/// The filmstrip's height and its tiles.
+const STRIP_H: f32 = 78.;
+const STRIP_TILE: f32 = 58.;
 
 pub struct Viewer {
     pub id: String,
@@ -47,6 +50,18 @@ pub struct Viewer {
     swipe: f32,
     pub moved_at: Instant,
     pub info: bool,
+    /// Culling: rating moves on to the next photo; the filmstrip shows everyone's marks.
+    pub cull: bool,
+    /// Culling only stops at photos without a rating yet.
+    pub unrated_only: bool,
+    pub strip: bool,
+}
+
+impl Viewer {
+    pub fn reset_zoom(&mut self) {
+        self.zoom = 1.0;
+        self.pan = (0.0, 0.0);
+    }
 }
 
 struct Drag {
@@ -148,9 +163,66 @@ impl Photos {
             swipe: 0.0,
             moved_at: Instant::now(),
             info: self.viewer_info,
+            cull: false,
+            unrated_only: false,
+            strip: self.viewer_strip,
         });
         self.load_around(pos, cx);
         cx.notify();
+    }
+
+    /// Culling: one photo at a time from the keyboard cursor (or the first unrated one).
+    pub fn open_cull(&mut self, cx: &mut Context<Self>) {
+        if self.view.is_empty() || self.level != crate::Level::All {
+            return;
+        }
+        if self.viewer.as_ref().is_some_and(|v| v.cull) {
+            return self.close_viewer(cx);
+        }
+        let start = match &self.viewer {
+            Some(v) => v.pos,
+            None => self.cursor.unwrap_or_else(|| self.view.iter().position(|&i| self.lib.items[i].rating == 0).unwrap_or(0)),
+        };
+        if self.viewer.is_none() {
+            self.open_viewer(start, cx);
+        }
+        if let Some(v) = self.viewer.as_mut() {
+            v.cull = true;
+            v.strip = true;
+        }
+        cx.notify();
+    }
+
+    /// After a rating while culling: on to the next photo (the next unrated one when asked).
+    pub fn cull_advance(&mut self, cx: &mut Context<Self>) {
+        let Some(v) = self.viewer.as_ref().filter(|v| v.cull && v.closing.is_none()) else { return };
+        let (pos, only) = (v.pos, v.unrated_only);
+        let next = (pos + 1..self.view.len()).find(|&p| !only || self.item_at(p).is_some_and(|i| i.rating == 0));
+        match next {
+            Some(n) => self.step_viewer(n as i32 - pos as i32, cx),
+            None => self.toast(if only { "No unrated photos left" } else { "That was the last photo" }, false, cx),
+        }
+    }
+
+    pub fn toggle_strip(&mut self, cx: &mut Context<Self>) {
+        if let Some(v) = self.viewer.as_mut() {
+            v.strip = !v.strip;
+            self.viewer_strip = v.strip;
+            v.reset_zoom();
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_unrated(&mut self, cx: &mut Context<Self>) {
+        if let Some(v) = self.viewer.as_mut().filter(|v| v.cull) {
+            v.unrated_only = !v.unrated_only;
+            let (on, pos) = (v.unrated_only, v.pos);
+            let cur_rated = self.item_at(pos).is_some_and(|i| i.rating != 0);
+            if on && cur_rated {
+                self.cull_advance(cx);
+            }
+            cx.notify();
+        }
     }
 
     /// Back to the grid: the photo shrinks into its tile (scrolled into view first).
@@ -178,7 +250,7 @@ impl Photos {
         v.zoom = 1.0;
         v.pan = (0.0, 0.0);
         v.swipe = 0.0;
-        v.slide = (!lumen_motion::reduced_motion()).then(|| (Instant::now(), dir as f32, old));
+        v.slide = (!lumen_motion::reduced_motion()).then(|| (Instant::now(), dir.signum() as f32, old));
         self.sel = HashSet::from([id]);
         self.cursor = Some(next);
         self.anchor = Some(next);
@@ -279,7 +351,13 @@ impl Photos {
     fn stage(&self) -> (Rect, Rect) {
         let vp = self.viewport.get();
         let info = self.viewer.as_ref().is_some_and(|v| v.info);
-        let area = Rect { x: 0.0, y: TOOLBAR_H, w: vp.w - if info { INFO_W + INSET } else { 0.0 }, h: (vp.h - TOOLBAR_H).max(1.0) };
+        let strip = self.viewer.as_ref().is_some_and(|v| v.strip);
+        let area = Rect {
+            x: 0.0,
+            y: TOOLBAR_H,
+            w: vp.w - if info { INFO_W + INSET } else { 0.0 },
+            h: (vp.h - TOOLBAR_H - if strip { STRIP_H } else { 0.0 }).max(1.0),
+        };
         let a = self.viewer.as_ref().and_then(|v| self.lib.get(&v.id)).map(|i| i.aspect()).unwrap_or(1.0);
         (area, contain(a, area))
     }
@@ -510,6 +588,7 @@ impl Photos {
 
         let entity_bg = rgb(pal().window_bg);
         let toolbar = self.viewer_toolbar(&item, window, cx);
+        let strip_el = self.viewer.as_ref().filter(|v| v.strip && v.closing.is_none()).map(|_| ()).and_then(|_| self.filmstrip(area, controls_fade(t_open), window, cx));
         let controls_opacity = if closing.is_some() { 0.0 } else { ease(t_open) };
         let n = self.view.len();
         let pos = self.viewer.as_ref().map(|v| v.pos).unwrap_or(0);
@@ -603,12 +682,16 @@ impl Photos {
                         .child(toolbar),
                 )
                 .when(info && closing.is_none(), |d| d.child(self.info_pane(&item, &id, area, cx)))
+                .children(strip_el)
                 .into_any_element(),
         )
     }
 
     fn viewer_toolbar(&self, it: &library::Item, _window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let info = self.viewer.as_ref().is_some_and(|v| v.info);
+        let cull = self.viewer.as_ref().is_some_and(|v| v.cull);
+        let unrated_only = self.viewer.as_ref().is_some_and(|v| v.unrated_only);
+        let strip = self.viewer.as_ref().is_some_and(|v| v.strip);
         let deleted = it.deleted_at.is_some();
         chrome::toolbar()
             .child(
@@ -623,16 +706,36 @@ impl Photos {
                     .flex()
                     .flex_col()
                     .min_w_0()
-                    .child(chrome::title(library::when_label(it.capture_dt.as_deref())))
-                    .child(div().text_size(px(11.)).text_color(rgb(pal().text_dim)).truncate().child(it.filename.clone())),
+                    .child(chrome::title(if cull { "Culling".to_string() } else { library::when_label(it.capture_dt.as_deref()) }))
+                    .child(div().text_size(px(11.)).text_color(rgb(pal().text_dim)).truncate().child(if cull {
+                        let unrated = self.view.iter().filter(|&&i| self.lib.items[i].rating == 0).count();
+                        let pos = self.viewer.as_ref().map(|v| v.pos + 1).unwrap_or(0);
+                        format!("{pos} of {} · {unrated} unrated · 0–5 rate · X reject · . favourite", self.view.len())
+                    } else {
+                        it.filename.clone()
+                    })),
             )
             .child(div().flex_1())
+            .when(cull, |d| {
+                d.child(
+                    capsule("v-cull").child(
+                        capsule_button("v-unrated", "starred", true, unrated_only)
+                            .tooltip(tip(if unrated_only { "Show every photo (U)" } else { "Only unrated photos (U)" }))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_unrated(cx))),
+                    ),
+                )
+            })
             .child(
                 capsule("v-actions")
                     .child(
                         capsule_button("v-fav", "emblem-favorite", true, it.favorite)
                             .tooltip(tip(if it.favorite { "Unfavourite (.)" } else { "Favourite (.)" }))
                             .on_click(cx.listener(|this, _, w, cx| this.on_favorite(&crate::Favorite, w, cx))),
+                    )
+                    .child(
+                        capsule_button("v-strip", "view-list", true, strip)
+                            .tooltip(tip("Filmstrip (F)"))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_strip(cx))),
                     )
                     .child(
                         capsule_button("v-info", "dialog-information", true, info)
@@ -783,6 +886,82 @@ impl Photos {
             .gap(px(14.))
             .children(body)
             .into_any_element()
+    }
+}
+
+fn controls_fade(t_open: f32) -> f32 {
+    ease(t_open)
+}
+
+impl Photos {
+    /// The filmstrip: the photos around the current one with their marks (stars, rejected,
+    /// favourite); a click goes there.
+    fn filmstrip(&mut self, area: Rect, opacity: f32, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let pos = self.viewer.as_ref()?.pos;
+        let n = self.view.len();
+        let step = STRIP_TILE + 4.0;
+        let fit = ((area.w - 24.0) / step).floor().max(1.0) as usize;
+        let half = fit / 2;
+        let first = pos.saturating_sub(half).min(n.saturating_sub(fit));
+        let last = (first + fit).min(n);
+        let scale = window.scale_factor();
+        let mut tiles = Vec::new();
+        for p in first..last {
+            let Some(it) = self.item_at(p).cloned() else { continue };
+            let img = self.thumbs.get(&it, (STRIP_TILE * scale) as u32);
+            let current = p == pos;
+            tiles.push(
+                div()
+                    .id(("strip", p))
+                    .relative()
+                    .flex_none()
+                    .size(px(STRIP_TILE))
+                    .rounded(px(5.))
+                    .overflow_hidden()
+                    .bg(rgba(pal().placeholder))
+                    .cursor_pointer()
+                    .when(it.rating < 0, |d| d.opacity(0.35))
+                    .children(img.map(|i| img_el(i).rounded(px(5.))))
+                    .when(current, |d| d.border_2().border_color(rgb(pal().accent)))
+                    .when(it.rating > 0, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .bottom(px(2.))
+                                .left(px(3.))
+                                .text_size(px(8.))
+                                .text_color(rgb(0xffd60a))
+                                .child("★".repeat(it.rating as usize)),
+                        )
+                    })
+                    .when(it.rating < 0, |d| d.child(div().absolute().top(px(2.)).right(px(3.)).child(symbol("window-close", 11., pal().danger))))
+                    .when(it.favorite, |d| d.child(div().absolute().top(px(2.)).left(px(3.)).child(symbol("emblem-favorite", 10., 0xffffff))))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let cur = this.viewer.as_ref().map(|v| v.pos).unwrap_or(p);
+                        if p != cur {
+                            this.step_viewer(p as i32 - cur as i32, cx);
+                        }
+                    }))
+                    .into_any_element(),
+            );
+        }
+        Some(
+            div()
+                .id("filmstrip")
+                .absolute()
+                .left(px(area.x))
+                .top(px(area.y + area.h))
+                .w(px(area.w))
+                .h(px(STRIP_H))
+                .occlude()
+                .opacity(opacity)
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(4.))
+                .children(tiles)
+                .into_any_element(),
+        )
     }
 }
 

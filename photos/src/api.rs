@@ -272,6 +272,68 @@ pub fn duplicates() -> Result<Vec<Vec<String>>> {
         .collect())
 }
 
+// ---------------------------------------------------------------- edits
+
+/// The saved recipe and its preset link, or None when the photo is unedited.
+pub fn get_edit(id: &str) -> Result<Option<(Value, Option<i64>)>> {
+    match get_json(&format!("/api/photos/{id}/edit")) {
+        Ok(v) => Ok(Some((v["recipe"].clone(), v["preset_id"].as_i64()))),
+        Err(ApiError::Status(404, _)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Saves a recipe (keeping a preset link when given).
+pub fn put_edit(id: &str, recipe: &Value, preset: Option<i64>) -> Result<()> {
+    let q = preset.map(|p| format!("?preset_id={p}")).unwrap_or_default();
+    let r = agent()
+        .put(format!("{}/api/photos/{id}/edit{q}", base()))
+        .header("X-Client-Id", client_id())
+        .send_json(recipe)
+        .map_err(|e| ApiError::Offline(e.to_string()))?;
+    check(r).map(|_| ())
+}
+
+pub fn clear_edit(id: &str) -> Result<()> {
+    let r = agent()
+        .delete(format!("{}/api/photos/{id}/edit", base()))
+        .header("X-Client-Id", client_id())
+        .call()
+        .map_err(|e| ApiError::Offline(e.to_string()))?;
+    match check(r) {
+        Ok(_) | Err(ApiError::Status(404, _)) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// "Paste adjustments": `fields` of `recipe` laid over each photo's own recipe.
+pub fn merge_edit(ids: &[String], recipe: &Value, fields: &[String]) -> Result<()> {
+    post_json("/api/edits/batch", &json!({"photo_ids": ids, "mode": "merge", "recipe": recipe, "fields": fields})).map(|_| ())
+}
+
+/// Import batches, newest first: (label, created_at, photo ids that landed).
+pub fn imports() -> Result<Vec<(String, f64, Vec<String>)>> {
+    let v = get_json("/api/import")?;
+    let mut out = Vec::new();
+    for it in v["items"].as_array().into_iter().flatten() {
+        let Some(sid) = it["id"].as_str() else { continue };
+        let s = get_json(&format!("/api/import/sessions/{sid}"))?;
+        let ids: Vec<String> = s["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| f["status"] == "done")
+            .filter_map(|f| f["photo_id"].as_str().map(str::to_string))
+            .collect();
+        if ids.is_empty() {
+            continue;
+        }
+        let label = it["label"].as_str().filter(|l| !l.is_empty()).or(it["folder"].as_str()).unwrap_or("Import").to_string();
+        out.push((label, it["created_at"].as_f64().unwrap_or(0.0), ids));
+    }
+    Ok(out)
+}
+
 // ---------------------------------------------------------------- thumbnails
 
 /// Cached thumbnails for `ids` in one request: (id, WebP bytes or empty = not on disk yet).

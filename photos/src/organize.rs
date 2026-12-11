@@ -32,7 +32,15 @@ pub enum Op {
     Restore(Vec<String>),
     AlbumAdd(i64, Vec<String>),
     AlbumRemove(i64, Vec<String>),
+    /// Turn these photos by `deg` (±90).
+    Rotate(Vec<String>, i32),
+    /// Pasted adjustments: `undoing` puts each photo's own recipe back (None = unedited),
+    /// otherwise the paste is laid on again.
+    Recipes { olds: Vec<(String, Option<(Value, Option<i64>)>)>, paste: Value, fields: Vec<String>, undoing: bool },
 }
+
+/// Recipe fields that belong to one photo (its framing and output): never copied.
+pub const OWN_FIELDS: [&str; 3] = ["crop", "rotation", "export"];
 
 impl Op {
     pub fn label(&self) -> &'static str {
@@ -44,6 +52,9 @@ impl Op {
             Op::Restore(_) => "Delete",
             Op::AlbumAdd(..) => "Remove from Album",
             Op::AlbumRemove(..) => "Add to Album",
+            Op::Rotate(..) => "Rotate",
+            Op::Recipes { undoing: true, .. } => "Paste Adjustments",
+            Op::Recipes { .. } => "Undo Paste",
         }
     }
 }
@@ -86,6 +97,10 @@ pub struct Organize {
     /// The album a sidebar context menu was opened on.
     pub menu_album: Option<i64>,
     pub focus_next: Option<FocusHandle>,
+    /// Copied adjustments (a recipe).
+    pub clipboard: Option<Value>,
+    /// Recently Imported: (label, when, photo ids), newest first.
+    pub imports: Option<Vec<(String, f64, Vec<String>)>>,
 }
 
 const TOAST_FOR: Duration = Duration::from_secs(6);
@@ -231,6 +246,8 @@ impl Photos {
             Op::Restore(ids) => Op::Trash(ids.clone()),
             Op::AlbumAdd(a, ids) => Op::AlbumRemove(*a, ids.clone()),
             Op::AlbumRemove(a, ids) => Op::AlbumAdd(*a, ids.clone()),
+            Op::Rotate(ids, d) => Op::Rotate(ids.clone(), -d),
+            Op::Recipes { olds, paste, fields, undoing } => Op::Recipes { olds: olds.clone(), paste: paste.clone(), fields: fields.clone(), undoing: !undoing },
         };
         // locally
         let lib = &mut self.lib;
@@ -250,6 +267,9 @@ impl Photos {
                     m.retain(|id| !ids.contains(id));
                 }
             }
+            // A quarter turn swaps the tile's sides now; the server's edit brings the rest.
+            Op::Rotate(ids, d) if d % 180 != 0 => ids.iter().for_each(|id| lib.edit(id, |it| std::mem::swap(&mut it.w, &mut it.h))),
+            Op::Rotate(..) | Op::Recipes { .. } => {}
         }
         self.view_dirty = true;
         self.cache_dirty = true;
@@ -263,6 +283,23 @@ impl Photos {
                 Op::Restore(ids) => api::restore(&ids).map(|_| ()),
                 Op::AlbumAdd(a, ids) => api::album_add(a, &ids),
                 Op::AlbumRemove(a, ids) => api::album_remove(a, &ids),
+                Op::Rotate(ids, d) => ids.iter().try_for_each(|id| {
+                    let (mut r, preset) = api::get_edit(id)?.unwrap_or((serde_json::json!({}), None));
+                    let cur = r["rotation"].as_i64().unwrap_or(0) as i32;
+                    r["rotation"] = ((cur + d).rem_euclid(360)).into();
+                    api::put_edit(id, &r, preset)
+                }),
+                Op::Recipes { olds, paste, fields, undoing } => {
+                    if undoing {
+                        olds.iter().try_for_each(|(id, old)| match old {
+                            Some((r, p)) => api::put_edit(id, r, *p),
+                            None => api::clear_edit(id),
+                        })
+                    } else {
+                        let ids: Vec<String> = olds.iter().map(|(id, _)| id.clone()).collect();
+                        api::merge_edit(&ids, &paste, &fields)
+                    }
+                }
             },
             cx,
         );
@@ -280,6 +317,113 @@ impl Photos {
             }
         })
         .detach();
+    }
+
+    // ------------------------------------------------------------------ adjustments
+
+    /// The photos an edit gesture applies to: the one in the viewer, else the selection
+    /// (videos can't be edited).
+    pub fn edit_targets(&self) -> Vec<String> {
+        let ids = match &self.viewer {
+            Some(v) => vec![v.id.clone()],
+            None => self.selected_ids(),
+        };
+        ids.into_iter().filter(|id| self.lib.get(id).is_some_and(|i| !i.is_video())).collect()
+    }
+
+    pub fn rotate(&mut self, deg: i32, cx: &mut Context<Self>) {
+        let ids = self.edit_targets();
+        if ids.is_empty() {
+            return;
+        }
+        let inv = self.apply_op(Op::Rotate(ids, deg), cx);
+        self.record(inv);
+        if let Some(v) = self.viewer.as_mut() {
+            v.reset_zoom();
+        }
+    }
+
+    pub fn copy_adjustments(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.edit_targets().into_iter().next() else { return };
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api::get_edit(&id) }).await;
+            let _ = this.update(cx, |t, cx| match res {
+                Ok(Some((r, _))) => {
+                    t.org.clipboard = Some(r);
+                    t.toast("Copied adjustments", false, cx);
+                }
+                Ok(None) => t.toast("This photo has no adjustments to copy", false, cx),
+                Err(e) => {
+                    t.notice = Some(e.to_string());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Lays the copied adjustments over the selection (each keeps its own crop and turn).
+    pub fn paste_adjustments(&mut self, cx: &mut Context<Self>) {
+        let Some(paste) = self.org.clipboard.clone() else {
+            self.toast("Copy adjustments first (Ctrl+Shift+C)", false, cx);
+            return;
+        };
+        let ids = self.edit_targets();
+        if ids.is_empty() {
+            return;
+        }
+        let fields: Vec<String> = paste.as_object().map(|o| o.keys().filter(|k| !OWN_FIELDS.contains(&k.as_str())).cloned().collect()).unwrap_or_default();
+        if fields.is_empty() {
+            self.toast("The copied adjustments only turn or crop", false, cx);
+            return;
+        }
+        let n = ids.len();
+        cx.spawn(async move |this, cx| {
+            // What each photo had: the undo.
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let olds = ids.iter().map(|id| Ok((id.clone(), api::get_edit(id)?))).collect::<Result<Vec<_>, api::ApiError>>()?;
+                    let ids: Vec<String> = olds.iter().map(|(id, _)| id.clone()).collect();
+                    api::merge_edit(&ids, &paste, &fields)?;
+                    Ok::<_, api::ApiError>(Op::Recipes { olds, paste, fields, undoing: true })
+                })
+                .await;
+            let _ = this.update(cx, |t, cx| match res {
+                Ok(op) => {
+                    t.record(op);
+                    t.toast(format!("Pasted adjustments onto {}", if n == 1 { "1 photo".to_string() } else { format!("{n} photos") }), true, cx);
+                }
+                Err(e) => {
+                    t.notice = Some(e.to_string());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn load_imports(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            if let Ok(v) = cx.background_executor().spawn(async { api::imports() }).await {
+                let _ = this.update(cx, |t, cx| {
+                    t.org.imports = Some(v);
+                    t.view_dirty = true;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// "EllenTattoo · 6 December" for an import section key ("imp:N").
+    pub fn import_title(&self, key: &str) -> String {
+        let i: usize = key.trim_start_matches("imp:").parse().unwrap_or(0);
+        let Some((label, at, _)) = self.org.imports.as_ref().and_then(|v| v.get(i)) else { return "Import".into() };
+        let when = chrono::DateTime::from_timestamp(*at as i64, 0)
+            .map(|d| d.with_timezone(&chrono::Local).format("%-d %B %Y").to_string())
+            .unwrap_or_default();
+        format!("{label} · {when}")
     }
 
     // ------------------------------------------------------------------ albums
@@ -473,6 +617,14 @@ impl Photos {
             if matches!(self.scope, Scope::Album(_)) {
                 items.push(MenuItem::new("Remove from Album", RemoveFromAlbum).key("Delete"));
             }
+            let editable = !it.is_video();
+            items.extend([
+                MenuItem::Separator,
+                MenuItem::new("Rotate Left", RotateLeft).key("[").enabled(editable),
+                MenuItem::new("Rotate Right", RotateRight).key("]").enabled(editable),
+                MenuItem::new("Copy Adjustments", CopyAdjustments).key("Ctrl+Shift+C").enabled(n == 1 && editable),
+                MenuItem::new("Paste Adjustments", PasteAdjustments).key("Ctrl+Shift+V").enabled(self.org.clipboard.is_some() && editable),
+            ]);
         }
         items.extend([MenuItem::Separator, MenuItem::new("Show in Files", ShowInFiles).enabled(n == 1)]);
         if !deleted {

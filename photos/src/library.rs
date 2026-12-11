@@ -113,6 +113,8 @@ pub enum Scope {
     Deleted,
     /// Exact copies (same content), grouped.
     Duplicates,
+    /// The last import batches (card or upload), one section each.
+    Imported,
     /// A Photoshopper album (can feed a published gallery).
     Album(i64),
 }
@@ -141,6 +143,7 @@ impl Scope {
             Scope::Hidden => "Hidden",
             Scope::Deleted => "Recently Deleted",
             Scope::Duplicates => "Duplicates",
+            Scope::Imported => "Recently Imported",
             Scope::Album(_) => "Album",
         }
     }
@@ -156,6 +159,7 @@ impl Scope {
             Scope::Hidden => "view-more",
             Scope::Deleted => "user-trash",
             Scope::Duplicates => "edit-find",
+            Scope::Imported => "folder-download",
             Scope::Album(_) => "folder",
         }
     }
@@ -183,7 +187,7 @@ impl Source {
 impl Scope {
     pub fn admits(self, it: &Item) -> bool {
         // Membership collections: everything still in the library (shown with its marks).
-        if matches!(self, Scope::Album(_) | Scope::Duplicates) {
+        if matches!(self, Scope::Album(_) | Scope::Duplicates | Scope::Imported) {
             return it.deleted_at.is_none() && (it.pair_id.is_none() || self == Scope::Duplicates) && (!it.hidden || self == Scope::Duplicates);
         }
         if self == Scope::Deleted {

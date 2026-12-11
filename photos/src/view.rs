@@ -35,7 +35,11 @@ fn lerp(a: Rect, b: Rect, t: f32) -> Rect {
 impl Photos {
     fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let row = |s: Scope, cx: &mut Context<Self>| {
-            let n = if s == Scope::Duplicates { self.org.dups.as_ref().map_or(0, |g| g.len()) } else { self.lib.count(s, self.source) };
+            let n = match s {
+                Scope::Duplicates => self.org.dups.as_ref().map_or(0, |g| g.len()),
+                Scope::Imported => 0,
+                _ => self.lib.count(s, self.source),
+            };
             let idx = Scope::ALL.iter().position(|x| *x == s).unwrap_or(99);
             chrome::sidebar_item(("scope", idx), s.symbol(), s.name(), self.scope == s)
                 .child(div().flex_none().text_size(px(11.)).text_color(rgb(pal().text_dim)).child(if n > 0 { group(n) } else { String::new() }))
@@ -48,6 +52,7 @@ impl Photos {
                 .child(chrome::sidebar_section("Collections", false))
                 .children([Scope::Favorites, Scope::Videos, Scope::Screenshots, Scope::Raw, Scope::Edited, Scope::Rejected].map(|s| row(s, cx)))
                 .child(chrome::sidebar_section("Other", false))
+                .child(row(Scope::Imported, cx))
                 .child(row(Scope::Duplicates, cx))
                 .children([Scope::Hidden, Scope::Deleted].map(|s| row(s, cx)))
                 .child(
@@ -228,7 +233,9 @@ impl Photos {
                 RowKind::Header(si) => {
                     let s = &self.layout.sections[si];
                     let months = self.tile < crate::MONTH_SECTIONS_BELOW;
-                    let title = if s.key.starts_with("dup:") {
+                    let title = if s.key.starts_with("imp:") {
+                        self.import_title(&s.key)
+                    } else if s.key.starts_with("dup:") {
                         format!("{} copies", s.len)
                     } else if months {
                         library::month_title(&s.key)
@@ -604,6 +611,13 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_show_in_files))
             .on_action(cx.listener(Self::on_sheet_confirm))
             .on_action(cx.listener(Self::on_sheet_cancel))
+            .on_action(cx.listener(Self::on_rotate_left))
+            .on_action(cx.listener(Self::on_rotate_right))
+            .on_action(cx.listener(Self::on_copy_adjustments))
+            .on_action(cx.listener(Self::on_paste_adjustments))
+            .on_action(cx.listener(Self::on_cull))
+            .on_action(cx.listener(Self::on_toggle_strip))
+            .on_action(cx.listener(Self::on_toggle_unrated))
             .on_action(cx.listener(Self::on_toggle_zoom))
             .on_action(cx.listener(Self::on_toggle_info))
             .on_action(cx.listener(Self::on_edit))
