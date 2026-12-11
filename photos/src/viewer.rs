@@ -733,6 +733,14 @@ impl Photos {
                             .on_click(cx.listener(|this, _, w, cx| this.on_favorite(&crate::Favorite, w, cx))),
                     )
                     .child(
+                        capsule_button("v-share", "document-send", true, false)
+                            .tooltip(tip("Share"))
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                let at = w.mouse_position();
+                                this.share_menu(at, w, cx)
+                            })),
+                    )
+                    .child(
                         capsule_button("v-strip", "view-list", true, strip)
                             .tooltip(tip("Filmstrip (F)"))
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_strip(cx))),

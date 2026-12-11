@@ -75,6 +75,10 @@ pub struct Toast {
     pub text: String,
     pub undo: bool,
     pub at: Instant,
+    /// A finished export: [Show in Files] opens this folder.
+    pub reveal: Option<PathBuf>,
+    /// Work in progress: stays until replaced.
+    pub sticky: bool,
 }
 
 pub enum Sheet {
@@ -82,6 +86,9 @@ pub enum Sheet {
     Rename { album: i64, input: Entity<TextInput>, _sub: Subscription },
     ConfirmDelete { album: i64 },
     Picker { ids: Vec<String> },
+    Export { ids: Vec<String> },
+    Publish { album: i64, input: Entity<TextInput>, _sub: Subscription },
+    Unpublish { gallery: i64 },
 }
 
 #[derive(Default)]
@@ -205,11 +212,15 @@ impl Photos {
     }
 
     pub fn toast(&mut self, text: impl Into<String>, undo: bool, cx: &mut Context<Self>) {
-        self.org.toast = Some(Toast { text: text.into(), undo, at: Instant::now() });
+        self.show_toast(Toast { text: text.into(), undo, at: Instant::now(), reveal: None, sticky: false }, cx);
+    }
+
+    pub fn show_toast(&mut self, toast: Toast, cx: &mut Context<Self>) {
+        self.org.toast = Some(toast);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(TOAST_FOR + Duration::from_millis(50)).await;
             let _ = this.update(cx, |t, cx| {
-                if t.org.toast.as_ref().is_some_and(|x| x.at.elapsed() >= TOAST_FOR) {
+                if t.org.toast.as_ref().is_some_and(|x| !x.sticky && x.at.elapsed() >= TOAST_FOR) {
                     t.org.toast = None;
                     cx.notify();
                 }
@@ -544,6 +555,12 @@ impl Photos {
                 })
                 .detach();
             }
+            Sheet::Export { ids } => self.start_export(ids, cx),
+            Sheet::Publish { album, input, .. } => {
+                let title = input.read(cx).text().trim().to_string();
+                self.publish(album, title, cx);
+            }
+            Sheet::Unpublish { gallery } => self.unpublish(gallery, cx),
             Sheet::Rename { album, input, .. } => {
                 let name = input.read(cx).text().trim().to_string();
                 if name.is_empty() || self.album(album).is_some_and(|a| a.name == name) {
@@ -636,10 +653,12 @@ impl Photos {
     pub fn album_menu(&mut self, album: i64, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.org.menu_album = Some(album);
         let published = self.album(album).is_some_and(|a| a.published > 0);
-        let items = vec![
-            MenuItem::new("Rename Album…", crate::RenameAlbum),
+        let mut items = vec![MenuItem::new("Rename Album…", crate::RenameAlbum)];
+        items.extend(self.gallery_items(album));
+        items.extend([
+            MenuItem::Separator,
             MenuItem::new(if published { "Delete Album and Its Gallery…" } else { "Delete Album…" }, crate::DeleteAlbum),
-        ];
+        ]);
         lumen_ui::menu::open(window, ev.position, items, cx);
     }
 
@@ -647,7 +666,8 @@ impl Photos {
 
     pub fn toast_el(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let t = self.org.toast.as_ref()?;
-        let fade = (1.0 - (t.at.elapsed().as_secs_f32() - (TOAST_FOR.as_secs_f32() - 0.3)) / 0.3).clamp(0.0, 1.0);
+        let fade = if t.sticky { 1.0 } else { (1.0 - (t.at.elapsed().as_secs_f32() - (TOAST_FOR.as_secs_f32() - 0.3)) / 0.3).clamp(0.0, 1.0) };
+        let reveal = t.reveal.clone();
         Some(
             div()
                 .absolute()
@@ -686,13 +706,26 @@ impl Photos {
                                         this.undo(cx);
                                     })),
                             )
-                        }),
+                        })
+                        .children(reveal.map(|dir| {
+                            div()
+                                .id("toast-reveal")
+                                .text_color(rgb(pal().accent))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .cursor_pointer()
+                                .child("Show in Files")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.org.toast = None;
+                                    crate::share::reveal(&dir);
+                                    cx.notify();
+                                }))
+                        })),
                 )
                 .into_any_element(),
         )
     }
 
-    pub fn sheet_el(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    pub fn sheet_el(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let sheet = self.org.sheet.as_ref()?;
         let (title, body, ok, danger): (String, gpui::AnyElement, &str, bool) = match sheet {
             Sheet::NewAlbum { input, ids, .. } => (
@@ -746,6 +779,35 @@ impl Photos {
                         }))
                 }));
                 (format!("Add {n} {} to an Album", if n == 1 { "Photo" } else { "Photos" }), list.into_any_element(), "", false)
+            }
+            Sheet::Export { ids } => (
+                format!("Export {} {}", ids.len(), if ids.len() == 1 { "Photo" } else { "Photos" }),
+                self.export_body(window, cx),
+                "Export",
+                false,
+            ),
+            Sheet::Publish { input, .. } => (
+                "Publish as a Gallery".into(),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(input.clone())
+                    .child(div().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(
+                        "Anyone with the link can see the album's photos (rejected ones stay out). Photos you add later are published too.",
+                    ))
+                    .into_any_element(),
+                "Publish",
+                false,
+            ),
+            Sheet::Unpublish { gallery } => {
+                let title = self.share.galleries.iter().flatten().find(|g| g.id == *gallery).map(|g| g.title.clone()).unwrap_or_default();
+                (
+                    format!("Take “{title}” offline?"),
+                    div().text_size(px(13.)).text_color(rgb(pal().text_dim)).child("The link stops working and the published copies are deleted. The album and its photos stay.").into_any_element(),
+                    "Take Offline",
+                    true,
+                )
             }
         };
         Some(

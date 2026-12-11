@@ -1,0 +1,628 @@
+//! Getting photos out of the library (export, copy, wallpaper, open with the default app),
+//! into it (files dropped on the window) and onto the web (Photoshopper's galleries).
+//!
+//! Exports go to ~/Downloads, never into ~/Pictures: that is a library root, and anything
+//! saved there would come back as a new photo.
+
+use crate::organize::{Sheet, Toast};
+use crate::{api, library::Scope, Photos};
+use gpui::{div, prelude::*, px, rgb, App, Context, ExternalPaths, Window};
+use lumen_ui::{controls::segmented_text, input::{InputEvent, TextInput}, menu::Item as MenuItem, theme::*};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Instant;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    /// Rendered through the photo's Photoshopper edit.
+    Jpeg,
+    /// The file as it is on disk (plus its .xmp sidecar).
+    Original,
+}
+
+pub const SIZES: [(u32, &str); 4] = [(0, "Full Size"), (4096, "4096 px"), (2048, "2048 px"), (1080, "1080 px")];
+pub const QUALITIES: [(u8, &str); 2] = [(95, "High"), (85, "Medium")];
+
+pub struct Share {
+    pub format: Format,
+    /// Index into SIZES / QUALITIES.
+    pub size: usize,
+    pub quality: usize,
+    /// Published galleries; None until loaded or when publishing isn't set up.
+    pub galleries: Option<Vec<api::Gallery>>,
+    pub busy: bool,
+}
+
+impl Default for Share {
+    fn default() -> Self {
+        Share { format: Format::Jpeg, size: 0, quality: 0, galleries: None, busy: false }
+    }
+}
+
+const RAW_EXTS: [&str; 9] = ["arw", "cr2", "cr3", "nef", "dng", "raf", "orf", "rw2", "srw"];
+const MEDIA_EXTS: [&str; 14] = ["jpg", "jpeg", "png", "heic", "heif", "webp", "tif", "tiff", "gif", "avif", "mp4", "mov", "m4v", "webm"];
+
+fn ext(p: &Path) -> String {
+    p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+/// Opens a folder in Files (Lumen's, else the desktop's).
+pub fn reveal(dir: &Path) {
+    let bin = dirs::home_dir().map(|h| h.join(".local/bin/lumen-files")).filter(|p| p.exists());
+    let mut c = match bin {
+        Some(b) => Command::new(b),
+        None => Command::new("xdg-open"),
+    };
+    let _ = c.arg(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+}
+
+/// `dir/name`, or `dir/name 2.ext` … when taken.
+fn unique(dir: &Path, name: &str) -> PathBuf {
+    let p = dir.join(name);
+    if !p.exists() {
+        return p;
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) => (s.to_string(), format!(".{e}")),
+        None => (name.to_string(), String::new()),
+    };
+    (2..).map(|i| dir.join(format!("{stem} {i}{ext}"))).find(|p| !p.exists()).unwrap()
+}
+
+fn export_dir() -> PathBuf {
+    let base = dirs::download_dir().or_else(|| dirs::home_dir().map(|h| h.join("Downloads"))).unwrap_or_else(std::env::temp_dir);
+    base.join(format!("Photos Export {}", chrono::Local::now().format("%Y-%m-%d %H.%M.%S")))
+}
+
+fn cache_dir() -> PathBuf {
+    dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("lumen-photos/share")
+}
+
+enum Progress {
+    Step(String),
+    Done(Result<(usize, usize, PathBuf), String>),
+}
+
+impl Photos {
+    /// The photos a share gesture is about: the one in the viewer, else the selection.
+    fn share_targets(&self) -> Vec<String> {
+        match &self.viewer {
+            Some(v) => vec![v.id.clone()],
+            None => self.selected_ids(),
+        }
+    }
+
+    pub fn open_export(&mut self, cx: &mut Context<Self>) {
+        let ids = self.share_targets();
+        if ids.is_empty() || self.share.busy {
+            return;
+        }
+        self.org.sheet = Some(Sheet::Export { ids });
+        cx.notify();
+    }
+
+    pub fn export_body(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let row = |label: &'static str, el: gpui::AnyElement| {
+            div().flex().items_center().gap(px(10.)).child(div().w(px(56.)).text_size(px(12.)).text_color(rgb(pal().text_dim)).child(label)).child(el)
+        };
+        let jpeg = self.share.format == Format::Jpeg;
+        let fmt = {
+            let l = cx.listener(|this: &mut Photos, i: &usize, _, cx| {
+                this.share.format = if *i == 0 { Format::Jpeg } else { Format::Original };
+                cx.notify();
+            });
+            segmented_text("x-format", &["JPEG", "Original"], 90., if jpeg { 0 } else { 1 }, move |i, w: &mut Window, cx: &mut App| l(&i, w, cx), window)
+        };
+        let size = {
+            let l = cx.listener(|this: &mut Photos, i: &usize, _, cx| {
+                this.share.size = *i;
+                cx.notify();
+            });
+            let labels: Vec<&str> = SIZES.iter().map(|s| s.1).collect();
+            segmented_text("x-size", &labels, 68., self.share.size, move |i, w: &mut Window, cx: &mut App| l(&i, w, cx), window)
+        };
+        let quality = {
+            let l = cx.listener(|this: &mut Photos, i: &usize, _, cx| {
+                this.share.quality = *i;
+                cx.notify();
+            });
+            let labels: Vec<&str> = QUALITIES.iter().map(|s| s.1).collect();
+            segmented_text("x-quality", &labels, 68., self.share.quality, move |i, w: &mut Window, cx: &mut App| l(&i, w, cx), window)
+        };
+        let note = if jpeg {
+            "With each photo's Photoshopper edit. Videos are copied as they are."
+        } else {
+            "The files as they are, with their .xmp sidecars."
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(row("Format", fmt.into_any_element()))
+            .when(jpeg, |d| d.child(row("Size", size.into_any_element())).child(row("Quality", quality.into_any_element())))
+            .child(div().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(format!("{note} Saved to a new folder in Downloads.")))
+            .into_any_element()
+    }
+
+    pub fn start_export(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        let jpeg = self.share.format == Format::Jpeg;
+        let long_edge = Some(SIZES[self.share.size].0).filter(|&s| s > 0);
+        let quality = QUALITIES[self.share.quality].0;
+        // (id, original path, is video)
+        let items: Vec<(String, Option<PathBuf>, bool)> =
+            ids.iter().filter_map(|id| self.lib.get(id)).map(|i| (i.id.clone(), i.path.clone().map(PathBuf::from), i.is_video())).collect();
+        let n = items.len();
+        self.share.busy = true;
+        self.progress(format!("Exporting {n} {}…", if n == 1 { "photo" } else { "photos" }), cx);
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<Progress>();
+        std::thread::spawn(move || {
+            let res = export_work(&items, jpeg, long_edge, quality, &tx);
+            let _ = tx.unbounded_send(Progress::Done(res));
+        });
+        cx.spawn(async move |this, cx| {
+            use futures::StreamExt;
+            while let Some(p) = rx.next().await {
+                let done = matches!(p, Progress::Done(_));
+                let _ = this.update(cx, |t, cx| match p {
+                    Progress::Step(s) => t.progress(s, cx),
+                    Progress::Done(r) => {
+                        t.share.busy = false;
+                        match r {
+                            Ok((ok, failed, dir)) => {
+                                let mut text = format!("Exported {ok} {}", if ok == 1 { "file" } else { "files" });
+                                if failed > 0 {
+                                    text += &format!(" ({failed} failed)");
+                                }
+                                t.show_toast(Toast { text, undo: false, at: Instant::now(), reveal: Some(dir), sticky: false }, cx);
+                            }
+                            Err(e) => t.toast(format!("Export failed: {e}"), false, cx),
+                        }
+                    }
+                });
+                if done {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// A toast that stays while work runs.
+    fn progress(&mut self, text: String, cx: &mut Context<Self>) {
+        self.org.toast = Some(Toast { text, undo: false, at: Instant::now(), reveal: None, sticky: true });
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------ share menu
+
+    pub fn share_menu(&mut self, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let ids = self.share_targets();
+        let n = ids.len();
+        let one = self.lib.get(ids.first().map(String::as_str).unwrap_or_default()).cloned();
+        let image = one.as_ref().is_some_and(|i| !i.is_video());
+        let items = vec![
+            MenuItem::new(if n > 1 { format!("Export {n} Photos…") } else { "Export…".into() }, crate::ExportPhotos).key("Ctrl+Shift+E").enabled(n > 0),
+            MenuItem::new("Copy", crate::CopyPhotos).key("Ctrl+C").enabled(n > 0),
+            MenuItem::Separator,
+            MenuItem::new("Set as Wallpaper", crate::SetWallpaper).enabled(n == 1 && image),
+            MenuItem::new("Open in Default App", crate::OpenDefault).enabled(n == 1 && one.as_ref().is_some_and(|i| i.path.is_some())),
+        ];
+        lumen_ui::menu::open(window, at, items, cx);
+    }
+
+    /// Ctrl+C: one photo goes on the clipboard as a picture (its edit, 4096 px); several go
+    /// as files (originals when they need no rendering).
+    pub fn copy_photos(&mut self, cx: &mut Context<Self>) {
+        let ids = self.share_targets();
+        if ids.is_empty() {
+            return;
+        }
+        let items: Vec<(String, Option<PathBuf>, bool)> = ids
+            .iter()
+            .filter_map(|id| self.lib.get(id))
+            .map(|i| {
+                let plain = i.is_video() || (!i.has_edit && !i.path.as_deref().is_some_and(|p| RAW_EXTS.contains(&ext(Path::new(p)).as_str())));
+                (i.id.clone(), i.path.clone().map(PathBuf::from), plain)
+            })
+            .collect();
+        let n = items.len();
+        if n > 1 {
+            self.progress(format!("Copying {n} photos…"), cx);
+        }
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { copy_work(&items) }).await;
+            let _ = this.update(cx, |t, cx| match res {
+                Ok(()) => t.toast(if n == 1 { "Copied".to_string() } else { format!("Copied {n} photos") }, false, cx),
+                Err(e) => t.toast(format!("Couldn't copy: {e}"), false, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// The photo (its edit, screen-sized) becomes Lumen's wallpaper.
+    pub fn set_wallpaper(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.share_targets().into_iter().next() else { return };
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let dir = dirs::data_dir().ok_or("no data folder")?.join("lumen/wallpapers");
+                    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                    // Old Photos wallpapers go: only the current one is kept.
+                    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                        if e.file_name().to_string_lossy().starts_with("photos-") {
+                            let _ = std::fs::remove_file(e.path());
+                        }
+                    }
+                    let to = dir.join(format!("photos-{id}.jpg"));
+                    api::save_preview(&id, 3840, &to).map_err(|e| e.to_string())?;
+                    set_setting("wallpaper", &to.to_string_lossy())
+                })
+                .await;
+            let _ = this.update(cx, |t, cx| match res {
+                Ok(()) => t.toast("Wallpaper set", false, cx),
+                Err(e) => t.toast(format!("Couldn't set the wallpaper: {e}"), false, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_default(&mut self) {
+        let Some(p) = self.share_targets().first().and_then(|id| self.lib.get(id)?.path.clone()) else { return };
+        let _ = Command::new("xdg-open").arg(p).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    }
+
+    // ------------------------------------------------------------------ drops
+
+    /// Files or folders dropped on the window join the library: RAWs through the camera
+    /// importer (filed by date, verified, duplicates skipped), everything else copied into
+    /// Pictures/Imports/<today> (files already inside a library folder are only rescanned).
+    pub fn on_files_dropped(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
+        let mut files = Vec::new();
+        for p in paths.paths() {
+            collect(p, &mut files, 0);
+        }
+        if files.is_empty() {
+            self.toast("Nothing there Photos can show", false, cx);
+            return;
+        }
+        let n = files.len();
+        self.progress(format!("Importing {n} {}…", if n == 1 { "file" } else { "files" }), cx);
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { import_work(files) }).await;
+            let _ = this.update(cx, |t, cx| match res {
+                Ok((new, known)) => {
+                    let mut text = format!("Imported {new} {}", if new == 1 { "file" } else { "files" });
+                    if known > 0 {
+                        text += &format!(", {known} already in the library");
+                    }
+                    t.toast(text, false, cx);
+                    if t.scope == Scope::Imported {
+                        t.load_imports(cx);
+                    }
+                }
+                Err(e) => t.toast(format!("Import failed: {e}"), false, cx),
+            });
+        })
+        .detach();
+    }
+
+    // ------------------------------------------------------------------ galleries
+
+    pub fn load_galleries(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            if let Ok(g) = cx.background_executor().spawn(async { api::galleries() }).await {
+                // While a gallery is still uploading, look again shortly.
+                let busy = g.iter().flatten().any(|g| g.live < g.total);
+                let _ = this.update(cx, |t, cx| {
+                    t.share.galleries = g;
+                    cx.notify();
+                });
+                if busy {
+                    cx.background_executor().timer(std::time::Duration::from_secs(15)).await;
+                    let _ = this.update(cx, |t, cx| t.load_galleries(cx));
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn gallery_of(&self, album: i64) -> Option<&api::Gallery> {
+        self.share.galleries.iter().flatten().find(|g| g.album_id == album)
+    }
+
+    /// The album menu's gallery part.
+    pub fn gallery_items(&self, album: i64) -> Vec<MenuItem> {
+        if self.share.galleries.is_none() {
+            return Vec::new();
+        }
+        match self.gallery_of(album) {
+            Some(_) => vec![
+                MenuItem::Separator,
+                MenuItem::new("Copy Gallery Link", crate::CopyGalleryLink),
+                MenuItem::new("Open Gallery", crate::OpenGallery),
+                MenuItem::new("Sync Gallery Now", crate::SyncGallery),
+                MenuItem::new("Take Gallery Offline…", crate::Unpublish),
+            ],
+            None => vec![MenuItem::Separator, MenuItem::new("Publish as Gallery…", crate::PublishAlbum)],
+        }
+    }
+
+    /// The album an album/gallery gesture is about: the right-clicked one, else the open one.
+    pub fn gesture_album(&mut self) -> Option<i64> {
+        self.org.menu_album.take().or(match self.scope {
+            Scope::Album(a) => Some(a),
+            _ => None,
+        })
+    }
+
+    pub fn start_publish(&mut self, cx: &mut Context<Self>) {
+        let Some(album) = self.gesture_album() else { return };
+        let name = self.album(album).map(|a| a.name.clone()).unwrap_or_default();
+        let input = cx.new(|cx| TextInput::new(name, "Gallery title", cx));
+        let sub = cx.subscribe(&input, |this, _, ev: &InputEvent, cx| match ev {
+            InputEvent::Submit => this.sheet_confirm(cx),
+            InputEvent::Cancel => this.close_sheet(cx),
+            InputEvent::Changed => {}
+        });
+        self.org.focus_next = Some(gpui::Focusable::focus_handle(input.read(cx), cx));
+        self.org.sheet = Some(Sheet::Publish { album, input, _sub: sub });
+        cx.notify();
+    }
+
+    pub fn publish(&mut self, album: i64, title: String, cx: &mut Context<Self>) {
+        self.gallery_call(move || api::publish_album(album, &title), "Publishing — the link is ready in a moment", cx);
+    }
+
+    pub fn start_unpublish(&mut self, cx: &mut Context<Self>) {
+        let Some(g) = self.gesture_album().and_then(|a| self.gallery_of(a)).map(|g| g.id) else { return };
+        self.org.sheet = Some(Sheet::Unpublish { gallery: g });
+        cx.notify();
+    }
+
+    pub fn unpublish(&mut self, gallery: i64, cx: &mut Context<Self>) {
+        self.gallery_call(move || api::unpublish(gallery), "Gallery taken offline", cx);
+    }
+
+    pub fn sync_gallery(&mut self, cx: &mut Context<Self>) {
+        let Some(g) = self.gesture_album().and_then(|a| self.gallery_of(a)).map(|g| g.id) else { return };
+        self.gallery_call(move || api::sync_gallery(g), "Syncing the gallery", cx);
+    }
+
+    pub fn copy_gallery_link(&mut self, cx: &mut Context<Self>) {
+        let Some(url) = self.gesture_album().and_then(|a| self.gallery_of(a)).map(|g| g.url.clone()) else { return };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
+        self.toast("Link copied", false, cx);
+    }
+
+    pub fn open_gallery(&mut self) {
+        let Some(url) = self.gesture_album().and_then(|a| self.gallery_of(a)).map(|g| g.url.clone()) else { return };
+        let _ = Command::new("xdg-open").arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    }
+
+    fn gallery_call(&mut self, f: impl FnOnce() -> Result<(), api::ApiError> + Send + 'static, ok: &'static str, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { f() }).await;
+            let _ = this.update(cx, |t, cx| {
+                match res {
+                    Ok(()) => t.toast(ok, false, cx),
+                    Err(e) => t.toast(e.to_string(), false, cx),
+                }
+                t.load_galleries(cx);
+                t.load_albums(cx);
+            });
+        })
+        .detach();
+    }
+}
+
+/// Media files under `p` (folders two levels deep; hidden ones skipped).
+fn collect(p: &Path, out: &mut Vec<PathBuf>, depth: u32) {
+    if p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) {
+        return;
+    }
+    if p.is_dir() {
+        if depth < 3 {
+            for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+                collect(&e.path(), out, depth + 1);
+            }
+        }
+    } else {
+        let e = ext(p);
+        if RAW_EXTS.contains(&e.as_str()) || MEDIA_EXTS.contains(&e.as_str()) {
+            out.push(p.to_path_buf());
+        }
+    }
+}
+
+fn export_work(
+    items: &[(String, Option<PathBuf>, bool)],
+    jpeg: bool,
+    long_edge: Option<u32>,
+    quality: u8,
+    tx: &futures::channel::mpsc::UnboundedSender<Progress>,
+) -> Result<(usize, usize, PathBuf), String> {
+    let dir = export_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let (mut ok, mut failed) = (0, 0);
+    let copy = |src: &Path| -> bool {
+        let name = src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let to = unique(&dir, &name);
+        let done = std::fs::copy(src, &to).is_ok();
+        // The sidecar travels along (photo.ARW.xmp or photo.xmp).
+        for side in [PathBuf::from(format!("{}.xmp", src.display())), src.with_extension("xmp")] {
+            if side.is_file() {
+                let _ = std::fs::copy(&side, PathBuf::from(format!("{}.xmp", to.display())));
+                break;
+            }
+        }
+        done
+    };
+    let render: Vec<String> = items.iter().filter(|(_, _, v)| jpeg && !v).map(|(id, _, _)| id.clone()).collect();
+    for (_, path, video) in items {
+        if jpeg && !video {
+            continue;
+        }
+        match path.as_deref().filter(|p| p.is_file()) {
+            Some(p) if copy(p) => ok += 1,
+            _ => failed += 1,
+        }
+    }
+    if !render.is_empty() {
+        let job = api::export_start(&render, long_edge, quality).map_err(|e| e.to_string())?;
+        let v = loop {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let v = api::export_job(&job).map_err(|e| e.to_string())?;
+            let _ = tx.unbounded_send(Progress::Step(format!(
+                "Exporting {} of {}…",
+                (v["done"].as_u64().unwrap_or(0) + 1).min(render.len() as u64),
+                render.len()
+            )));
+            match v["state"].as_str() {
+                Some("done") => break v,
+                Some("error") => return Err(v["error"].as_str().unwrap_or("render failed").to_string()),
+                _ => {}
+            }
+        };
+        failed += v["errored"].as_u64().unwrap_or(0) as usize;
+        for f in v["files"].as_array().into_iter().flatten() {
+            let Some(name) = f["name"].as_str() else { continue };
+            // "IMG_1234-edit.jpg" → "IMG_1234.jpg"
+            let out = name.strip_suffix("-edit.jpg").map(|s| format!("{s}.jpg")).unwrap_or_else(|| name.to_string());
+            match api::export_file(&job, name, &unique(&dir, &out)) {
+                Ok(()) => ok += 1,
+                Err(_) => failed += 1,
+            }
+        }
+    }
+    Ok((ok, failed, dir))
+}
+
+fn copy_work(items: &[(String, Option<PathBuf>, bool)]) -> Result<(), String> {
+    let cache = cache_dir();
+    let _ = std::fs::remove_dir_all(&cache);
+    std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+    if let [(id, _, plain)] = items {
+        if !plain {
+            let f = cache.join(format!("{id}.jpg"));
+            api::save_preview(id, 4096, &f).map_err(|e| e.to_string())?;
+            return wl_copy("image/jpeg", &std::fs::read(&f).map_err(|e| e.to_string())?);
+        }
+    }
+    let mut uris = String::new();
+    for (id, path, plain) in items {
+        let file = match path {
+            Some(p) if *plain => PathBuf::from(p),
+            _ => {
+                let f = cache.join(format!("{id}.jpg"));
+                api::save_preview(id, 4096, &f).map_err(|e| e.to_string())?;
+                f
+            }
+        };
+        uris += &format!("file://{}\r\n", file.display());
+    }
+    wl_copy("text/uri-list", uris.as_bytes())
+}
+
+fn wl_copy(mime: &str, data: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let mut c = Command::new("wl-copy").args(["--type", mime]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("wl-copy: {e}"))?;
+    c.stdin.take().ok_or("wl-copy")?.write_all(data).map_err(|e| e.to_string())?;
+    c.wait().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Writes `key = value` into Lumen's settings file (the compositor rereads it on change).
+fn set_setting(key: &str, value: &str) -> Result<(), String> {
+    let p = dirs::config_dir().ok_or("no config folder")?.join("lumen/settings.conf");
+    let text = std::fs::read_to_string(&p).unwrap_or_default();
+    let mut found = false;
+    let mut lines: Vec<String> = text
+        .lines()
+        .map(|l| {
+            if l.split_once('=').is_some_and(|(k, _)| k.trim() == key) && !l.trim_start().starts_with('#') {
+                found = true;
+                format!("{key} = {value}")
+            } else {
+                l.to_string()
+            }
+        })
+        .collect();
+    if !found {
+        lines.push(format!("{key} = {value}"));
+    }
+    std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
+    let tmp = p.with_extension("conf.tmp");
+    std::fs::write(&tmp, lines.join("\n") + "\n").map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+}
+
+fn import_work(files: Vec<PathBuf>) -> Result<(usize, usize), String> {
+    // P3K's importer takes Sony RAWs; other RAWs are copied like any picture.
+    let (raws, rest): (Vec<_>, Vec<_>) = files.into_iter().partition(|p| ext(p) == "arw");
+    let (_, roots) = api::roots().map_err(|e| e.to_string())?;
+    let label = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let (mut new, mut known) = (0, 0);
+    if !raws.is_empty() {
+        let (n, k) = api::import_raws(&raws, "Dropped").map_err(|e| e.to_string())?;
+        new += n;
+        known += k;
+    }
+    if !rest.is_empty() {
+        let home_pics = dirs::picture_dir().or_else(|| dirs::home_dir().map(|h| h.join("Pictures")));
+        let root = roots
+            .iter()
+            .map(PathBuf::from)
+            .find(|r| Some(r) == home_pics.as_ref())
+            .or_else(|| roots.first().map(PathBuf::from))
+            .ok_or("no Pictures folder in the library")?;
+        let dest = root.join("Imports").join(&label);
+        for f in rest {
+            if roots.iter().any(|r| f.starts_with(r)) {
+                // Already inside the library's folders: the scan picks it up.
+                new += 1;
+                continue;
+            }
+            std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+            let name = f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            if dest.join(&name).exists() && std::fs::metadata(dest.join(&name)).map(|m| m.len()).ok() == std::fs::metadata(&f).map(|m| m.len()).ok() {
+                known += 1;
+                continue;
+            }
+            std::fs::copy(&f, unique(&dest, &name)).map_err(|e| e.to_string())?;
+            new += 1;
+        }
+        api::scan().map_err(|e| e.to_string())?;
+    }
+    Ok((new, known))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Against a scratch server only: P3K_URL=http://127.0.0.1:8799 DROP_DIR=… cargo test -- --ignored
+    #[test]
+    #[ignore]
+    fn drop_import_scratch() {
+        let dir = PathBuf::from(std::env::var("DROP_DIR").expect("DROP_DIR"));
+        assert!(api::base().contains(":8799"), "scratch server only");
+        let mut files = Vec::new();
+        collect(&dir, &mut files, 0);
+        let (new, known) = import_work(files.clone()).unwrap();
+        assert_eq!((new, known), (files.len(), 0));
+        // The same files again: already there.
+        let (new, known) = import_work(files.clone()).unwrap();
+        assert_eq!((new, known), (0, files.len()));
+    }
+
+    #[test]
+    fn unique_names() {
+        let d = std::env::temp_dir().join(format!("photos-unique-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert_eq!(unique(&d, "a.jpg"), d.join("a.jpg"));
+        std::fs::write(d.join("a.jpg"), b"x").unwrap();
+        assert_eq!(unique(&d, "a.jpg"), d.join("a 2.jpg"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}

@@ -12,7 +12,7 @@ use gpui::{
 };
 use lumen_ui::{
     chrome,
-    controls::{placeholder, symbol},
+    controls::{capsule, capsule_button, placeholder, symbol, tip},
     theme::*,
 };
 use std::time::Instant;
@@ -90,6 +90,17 @@ impl Photos {
                         }))
                         .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev, w, cx| this.album_menu(id, ev, w, cx)))
                         .on_click(cx.listener(move |this, _, _, cx| this.set_scope(Scope::Album(id), cx)))
+                }))
+                .when(self.share.galleries.as_ref().is_some_and(|g| !g.is_empty()), |d| d.child(chrome::sidebar_section("Galleries", false)))
+                .children(self.share.galleries.iter().flatten().enumerate().map(|(i, g)| {
+                    let album = g.album_id;
+                    let current = self.scope == Scope::Album(album);
+                    let n = if g.live < g.total { format!("{} / {}", group(g.live as usize), group(g.total as usize)) } else { group(g.live as usize) };
+                    chrome::sidebar_item(("gallery", i), "emblem-shared", g.title.clone(), current)
+                        .child(div().flex_none().text_size(px(11.)).text_color(rgb(pal().text_dim)).child(n))
+                        .tooltip(lumen_ui::controls::tip(g.url.clone()))
+                        .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev, w, cx| this.album_menu(album, ev, w, cx)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_scope(Scope::Album(album), cx)))
                 })),
         )
     }
@@ -156,6 +167,16 @@ impl Photos {
                 },
                 window,
             ))
+            .child(
+                capsule("share").child(
+                    capsule_button("share-btn", "document-send", !self.sel.is_empty(), false)
+                        .tooltip(tip("Share (Export, Copy, Wallpaper…)"))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            let at = w.mouse_position();
+                            this.share_menu(at, w, cx)
+                        })),
+                ),
+            )
             .child({
                 // log scale: equal slider steps feel like equal zoom steps
                 let (lo, hi) = (crate::MIN_TILE.ln(), crate::MAX_TILE.ln());
@@ -177,6 +198,15 @@ impl Photos {
             Status::Loading(n) => return format!("Loading the library… {}", group(*n)),
             Status::Offline(_) if self.lib.items.is_empty() => return "Offline".into(),
             _ => {}
+        }
+        if let Scope::Album(a) = self.scope {
+            if let Some(g) = self.gallery_of(a) {
+                return if g.live < g.total {
+                    format!("Gallery · publishing {} of {}", group(g.live as usize), group(g.total as usize))
+                } else {
+                    format!("Gallery · {} online", group(g.live as usize))
+                };
+            }
         }
         let top = self.scroll_y() + TOOLBAR_H + 10.0;
         let r = self.layout.visible(top, top + 1.0);
@@ -560,7 +590,7 @@ impl Render for Photos {
         };
         let viewer = self.viewer_el(window, cx);
         let toast = self.toast_el(cx);
-        let sheet = self.sheet_el(cx);
+        let sheet = self.sheet_el(window, cx);
         if let Some(f) = self.org.focus_next.take() {
             window.focus(&f, cx);
         }
@@ -569,6 +599,8 @@ impl Render for Photos {
             cx.drop_image(old, Some(window));
         }
         chrome::window_root()
+            .drag_over::<gpui::ExternalPaths>(|s, _, _, _| s.bg(rgba(pal().accent_drop)))
+            .on_drop(cx.listener(|this, p: &gpui::ExternalPaths, _, cx| this.on_files_dropped(p, cx)))
             .key_context(if self.org.sheet.is_some() { "PhotosSheet" } else { "Photos" })
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_select_all))
@@ -618,6 +650,15 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_cull))
             .on_action(cx.listener(Self::on_toggle_strip))
             .on_action(cx.listener(Self::on_toggle_unrated))
+            .on_action(cx.listener(Self::on_export_photos))
+            .on_action(cx.listener(Self::on_copy_photos))
+            .on_action(cx.listener(Self::on_set_wallpaper))
+            .on_action(cx.listener(Self::on_open_default))
+            .on_action(cx.listener(Self::on_publish_album))
+            .on_action(cx.listener(Self::on_copy_gallery_link))
+            .on_action(cx.listener(Self::on_open_gallery))
+            .on_action(cx.listener(Self::on_sync_gallery))
+            .on_action(cx.listener(Self::on_unpublish))
             .on_action(cx.listener(Self::on_toggle_zoom))
             .on_action(cx.listener(Self::on_toggle_info))
             .on_action(cx.listener(Self::on_edit))

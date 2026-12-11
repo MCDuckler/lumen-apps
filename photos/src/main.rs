@@ -7,6 +7,7 @@ mod layout;
 mod library;
 mod organize;
 mod settings;
+mod share;
 mod thumbs;
 mod view;
 mod viewer;
@@ -24,7 +25,9 @@ actions!(
         ZoomOut, LevelYears, LevelMonths, LevelAll, ToggleArrange, Favorite, Hide, Reject, Rate0, Rate1, Rate2,
         Rate3, Rate4, Rate5, Trash, Restore, Open, Close, Quit, ToggleZoom, ToggleInfo, EditPhoto, NewAlbum,
         AddToAlbum, RemoveFromAlbum, RenameAlbum, DeleteAlbum, Undo, Redo, ShowInFiles, TrashForce, SheetConfirm,
-        SheetCancel, RotateLeft, RotateRight, CopyAdjustments, PasteAdjustments, Cull, ToggleStrip, ToggleUnrated
+        SheetCancel, RotateLeft, RotateRight, CopyAdjustments, PasteAdjustments, Cull, ToggleStrip, ToggleUnrated,
+        ExportPhotos, CopyPhotos, SetWallpaper, OpenDefault, PublishAlbum, CopyGalleryLink, OpenGallery, SyncGallery,
+        Unpublish
     ]
 );
 
@@ -110,6 +113,7 @@ pub struct Photos {
     pub viewer_strip: bool,
     pub previews: viewer::Previews,
     pub org: organize::Organize,
+    pub share: share::Share,
     /// Section keys per position when the view has its own grouping (duplicates).
     pub group_keys: Option<Vec<String>>,
     tx: futures::channel::mpsc::UnboundedSender<Msg>,
@@ -158,6 +162,7 @@ impl Photos {
             viewer_strip: false,
             previews: Default::default(),
             org: Default::default(),
+            share: Default::default(),
             group_keys: None,
             tx,
         };
@@ -250,6 +255,7 @@ impl Photos {
             }
             let since = this.update(cx, |t, cx| {
                 t.load_albums(cx);
+                t.load_galleries(cx);
                 t.lib.head
             })
             .unwrap_or(0);
@@ -1073,6 +1079,34 @@ impl Photos {
     fn on_redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
         self.redo(cx)
     }
+    fn on_export_photos(&mut self, _: &ExportPhotos, _: &mut Window, cx: &mut Context<Self>) {
+        self.open_export(cx)
+    }
+    fn on_copy_photos(&mut self, _: &CopyPhotos, _: &mut Window, cx: &mut Context<Self>) {
+        self.copy_photos(cx)
+    }
+    fn on_set_wallpaper(&mut self, _: &SetWallpaper, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_wallpaper(cx)
+    }
+    fn on_open_default(&mut self, _: &OpenDefault, _: &mut Window, _: &mut Context<Self>) {
+        self.open_default()
+    }
+    fn on_publish_album(&mut self, _: &PublishAlbum, _: &mut Window, cx: &mut Context<Self>) {
+        self.start_publish(cx)
+    }
+    fn on_copy_gallery_link(&mut self, _: &CopyGalleryLink, _: &mut Window, cx: &mut Context<Self>) {
+        self.copy_gallery_link(cx)
+    }
+    fn on_open_gallery(&mut self, _: &OpenGallery, _: &mut Window, _: &mut Context<Self>) {
+        self.open_gallery()
+    }
+    fn on_sync_gallery(&mut self, _: &SyncGallery, _: &mut Window, cx: &mut Context<Self>) {
+        self.sync_gallery(cx)
+    }
+    fn on_unpublish(&mut self, _: &Unpublish, _: &mut Window, cx: &mut Context<Self>) {
+        self.start_unpublish(cx)
+    }
+
     fn on_show_in_files(&mut self, _: &ShowInFiles, _: &mut Window, _: &mut Context<Self>) {
         let id = self.viewer.as_ref().map(|v| v.id.clone()).or_else(|| self.selected_ids().into_iter().next());
         if let Some(dir) = id.and_then(|id| self.lib.get(&id)?.path.clone()).and_then(|p| std::path::Path::new(&p).parent().map(|d| d.to_path_buf())) {
@@ -1141,6 +1175,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("delete", Trash, c),
         KeyBinding::new("shift-delete", TrashForce, c),
         KeyBinding::new("ctrl-n", NewAlbum, c),
+        KeyBinding::new("ctrl-shift-e", ExportPhotos, c),
+        KeyBinding::new("ctrl-c", CopyPhotos, c),
         KeyBinding::new("[", RotateLeft, c),
         KeyBinding::new("]", RotateRight, c),
         KeyBinding::new("ctrl-shift-c", CopyAdjustments, c),

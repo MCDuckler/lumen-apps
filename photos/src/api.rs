@@ -56,7 +56,9 @@ fn check(mut r: ureq::http::Response<ureq::Body>) -> Result<ureq::http::Response
     let code = r.status().as_u16();
     if code >= 400 {
         let body = r.body_mut().read_to_string().unwrap_or_default();
-        return Err(ApiError::Status(code, body.chars().take(300).collect()));
+        // FastAPI errors: {"detail": "..."}; show the sentence, not the JSON.
+        let text = serde_json::from_str::<Value>(&body).ok().and_then(|v| v["detail"].as_str().map(str::to_string)).unwrap_or(body);
+        return Err(ApiError::Status(code, text.chars().take(300).collect()));
     }
     Ok(r)
 }
@@ -334,6 +336,192 @@ pub fn imports() -> Result<Vec<(String, f64, Vec<String>)>> {
     Ok(out)
 }
 
+// ---------------------------------------------------------------- export, import, galleries
+
+/// Starts a server-side render of these photos (their edits at `long_edge` / `quality`).
+pub fn export_start(ids: &[String], long_edge: Option<u32>, quality: u8) -> Result<String> {
+    let v = post_json(
+        "/api/batch_render",
+        &json!({"photo_ids": ids, "only_edited": false, "zip": false, "long_edge": long_edge, "quality": quality}),
+    )?;
+    v["id"].as_str().map(str::to_string).ok_or_else(|| ApiError::Bad("no job id".into()))
+}
+
+pub fn export_job(job: &str) -> Result<Value> {
+    get_json(&format!("/api/batch_render/jobs/{job}"))
+}
+
+/// Downloads a rendered file into `to`.
+pub fn export_file(job: &str, name: &str, to: &std::path::Path) -> Result<()> {
+    download(&format!("/api/batch_render/jobs/{job}/files/{}", urlencode(name)), to)
+}
+
+/// The edited photo as a JPEG at `long_edge`, into `to`.
+pub fn save_preview(id: &str, long_edge: u32, to: &std::path::Path) -> Result<()> {
+    download(&format!("/api/photos/{id}/edited_preview?long_edge={long_edge}"), to)
+}
+
+fn download(path: &str, to: &std::path::Path) -> Result<()> {
+    let r = agent()
+        .get(format!("{}{path}", base()))
+        .header("X-Client-Id", client_id())
+        .call()
+        .map_err(|e| ApiError::Offline(e.to_string()))?;
+    let mut r = check(r)?;
+    let tmp = to.with_extension("part");
+    let mut f = std::fs::File::create(&tmp).map_err(|e| ApiError::Bad(e.to_string()))?;
+    std::io::copy(&mut r.body_mut().as_reader(), &mut f).map_err(|e| ApiError::Bad(e.to_string()))?;
+    std::fs::rename(&tmp, to).map_err(|e| ApiError::Bad(e.to_string()))
+}
+
+fn urlencode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// (camera library root, Pictures roots).
+pub fn roots() -> Result<(String, Vec<String>)> {
+    let v = get_json("/api/library/roots")?;
+    let list = v["pictures_roots"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
+    Ok((v["camera_root"].as_str().unwrap_or_default().to_string(), list))
+}
+
+pub fn scan() -> Result<()> {
+    post_json("/api/scan", &json!({})).map(|_| ())
+}
+
+/// Hands RAW files to the camera library's importer (an upload session, as the PWA does):
+/// it files them by date, skips ones it already has, and verifies each.
+/// Returns (imported, already there).
+pub fn import_raws(files: &[std::path::PathBuf], label: &str) -> Result<(usize, usize)> {
+    use std::io::{Read, Seek, SeekFrom};
+    const FP_CHUNK: u64 = 256 * 1024;
+    const CHUNK: usize = 8 << 20;
+    let bad = |e: std::io::Error| ApiError::Bad(e.to_string());
+    let mut list = Vec::new();
+    for p in files {
+        let size = std::fs::metadata(p).map_err(bad)?.len();
+        let mut f = std::fs::File::open(p).map_err(bad)?;
+        let mut head = vec![0; size.min(FP_CHUNK * 2) as usize];
+        let mut tail = Vec::new();
+        if size <= 2 * FP_CHUNK {
+            f.read_exact(&mut head).map_err(bad)?;
+        } else {
+            head.truncate(FP_CHUNK as usize);
+            f.read_exact(&mut head).map_err(bad)?;
+            f.seek(SeekFrom::Start(size - FP_CHUNK)).map_err(bad)?;
+            tail = vec![0; FP_CHUNK as usize];
+            f.read_exact(&mut tail).map_err(bad)?;
+        }
+        let fp = fingerprint(size, &head, &tail);
+        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        list.push(json!({"name": name, "size": size, "fp": fp}));
+    }
+    let s = post_json("/api/import/sessions", &json!({"files": list, "label": label}))?;
+    let sid = s["id"].as_str().ok_or_else(|| ApiError::Bad("no session".into()))?.to_string();
+    let mut sent = 0;
+    for f in s["files"].as_array().into_iter().flatten() {
+        if f["status"] != "pending" {
+            continue;
+        }
+        let (Some(fid), Some(name)) = (f["fid"].as_str(), f["name"].as_str()) else { continue };
+        let Some(p) = files.iter().find(|p| p.file_name().is_some_and(|n| n.to_string_lossy() == name)) else { continue };
+        let mut file = std::fs::File::open(p).map_err(bad)?;
+        let mut off = f["received"].as_u64().unwrap_or(0);
+        file.seek(SeekFrom::Start(off)).map_err(bad)?;
+        let mut buf = vec![0u8; CHUNK];
+        loop {
+            let n = file.read(&mut buf).map_err(bad)?;
+            if n == 0 {
+                break;
+            }
+            let r = agent()
+                .put(format!("{}/api/import/sessions/{sid}/files/{fid}?offset={off}", base()))
+                .header("X-Client-Id", client_id())
+                .header("Content-Type", "application/octet-stream")
+                .send(&buf[..n])
+                .map_err(|e| ApiError::Offline(e.to_string()))?;
+            check(r)?;
+            off += n as u64;
+        }
+        sent += 1;
+    }
+    post_json(&format!("/api/import/sessions/{sid}/close"), &json!({}))?;
+    Ok((sent, files.len().saturating_sub(sent)))
+}
+
+const FP_MAGIC: &[u8] = b"p3kfp1";
+
+/// Mirrors P3K's importer fingerprint: sha256 over a magic, the size and the first and last
+/// 256 KiB, first 32 hex digits.
+fn fingerprint(size: u64, head: &[u8], tail: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(FP_MAGIC);
+    h.update(size.to_le_bytes());
+    h.update(head);
+    h.update(tail);
+    h.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
+#[derive(Debug, Clone)]
+pub struct Gallery {
+    pub id: i64,
+    pub album_id: i64,
+    pub title: String,
+    pub url: String,
+    pub live: i64,
+    pub total: i64,
+    pub last_sync: Option<f64>,
+}
+
+/// Published galleries (None when publishing isn't set up on this server).
+pub fn galleries() -> Result<Option<Vec<Gallery>>> {
+    let st = get_json("/api/publish/status")?;
+    if st["configured"] != true {
+        return Ok(None);
+    }
+    let v = get_json("/api/publish/targets")?;
+    Ok(Some(
+        v["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|t| Gallery {
+                id: t["id"].as_i64().unwrap_or(0),
+                album_id: t["album_id"].as_i64().unwrap_or(0),
+                title: t["title"].as_str().unwrap_or_default().to_string(),
+                url: t["url"].as_str().unwrap_or_default().to_string(),
+                live: t["live_count"].as_i64().unwrap_or(0),
+                total: t["album_count"].as_i64().unwrap_or(0),
+                last_sync: t["last_sync_at"].as_f64(),
+            })
+            .collect(),
+    ))
+}
+
+pub fn publish_album(album: i64, title: &str) -> Result<()> {
+    post_json("/api/publish/targets", &json!({"album_id": album, "title": title})).map(|_| ())
+}
+
+pub fn sync_gallery(id: i64) -> Result<()> {
+    post_json(&format!("/api/publish/targets/{id}/sync"), &json!({})).map(|_| ())
+}
+
+/// Takes a gallery offline: its files leave the bucket, the link stops working.
+pub fn unpublish(id: i64) -> Result<()> {
+    let r = agent()
+        .delete(format!("{}/api/publish/targets/{id}?purge=true", base()))
+        .header("X-Client-Id", client_id())
+        .call()
+        .map_err(|e| ApiError::Offline(e.to_string()))?;
+    check(r).map(|_| ())
+}
+
 // ---------------------------------------------------------------- thumbnails
 
 /// Cached thumbnails for `ids` in one request: (id, WebP bytes or empty = not on disk yet).
@@ -455,5 +643,14 @@ mod tests {
         let v = super::parse_thumbs(&b).unwrap();
         assert_eq!(v, vec![("ab".into(), b"xyz".to_vec()), ("c".into(), vec![])]);
         assert!(super::parse_thumbs(&b[..b.len() - 1]).is_none());
+    }
+}
+
+#[cfg(test)]
+mod fp_tests {
+    /// Must match photo-edit's importer.fingerprint_parts(5, b"hello", b"").
+    #[test]
+    fn fingerprint_matches_server() {
+        assert_eq!(super::fingerprint(5, b"hello", b""), "00f7fdc6dd9058a861852b645bdf096e");
     }
 }

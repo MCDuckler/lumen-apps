@@ -253,6 +253,20 @@ stacks, duplicate merge, Recent Days.
 - [ ] Copy/paste adjustments between photos (Ctrl+Shift+C/V), via `/edits/batch`.
 
 ### A4 In and out (Lumen integration)
+
+**Status 2026-12-11: part 1 built** (`photos/src/share.rs`; P3K `/batch_render` got `long_edge` +
+`quality`), headless-verified on scratch: Share button (grid toolbar + viewer) and menu; Export
+sheet (Ctrl+Shift+E: JPEG through the edit at Full/4096/2048/1080, High/Medium, or Originals with
+their .xmp; videos copied) → new folder in ~/Downloads (never ~/Pictures, a library root),
+progress toast, [Show in Files]; Copy (Ctrl+C: one photo = image/jpeg of its edit at 4096 px,
+several = uri-list) via wl-copy; Set as Wallpaper (edit at 3840 px → ~/.local/share/lumen/
+wallpapers, `wallpaper =` in settings.conf); Open in Default App; files/folders dropped on the
+window import (ARW → P3K upload session, fingerprint-deduped, dated folder; other pictures →
+Pictures/Imports/<date> + /scan); Galleries sidebar section + album menu: Publish as Gallery…,
+Copy Link, Open, Sync Now, Take Offline… (confirm), subtitle "Gallery · N online". Shown only
+when the server has R2 set up.
+Not here yet (need Lumen pieces that don't exist): lumen-share / AirDrop, SD-card sheet, dock-icon
+drops, screenshot banner, Spotlight provider, wallpaper shuffle, Sync to iPhone, QR popover.
 - [ ] Import sheet: SD card appears in Devices + the existing `--watch` banner opens Photos
       instead of the PWA. Grid of card thumbs (`/sdcards/{hash}/photos`), "Already imported"
       greyed by fingerprint, select / Import All New, destination batch name, progress from
