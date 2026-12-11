@@ -48,6 +48,22 @@ pub struct Item {
     pub deleted_at: Option<f64>,
     #[serde(default)]
     pub path: Option<String>,
+    #[serde(default)]
+    pub mime: Option<String>,
+    #[serde(default)]
+    pub lens: Option<String>,
+    #[serde(default)]
+    pub focal_mm: Option<f64>,
+    #[serde(default)]
+    pub fnumber: Option<f64>,
+    /// Seconds.
+    #[serde(default)]
+    pub exposure: Option<f64>,
+    #[serde(default)]
+    pub iso: Option<i64>,
+    /// [lat, lon].
+    #[serde(default)]
+    pub gps: Option<[f64; 2]>,
 }
 
 fn raw() -> String {
@@ -350,7 +366,7 @@ impl Library {
     }
 }
 
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
 struct CacheFile {
@@ -393,6 +409,45 @@ fn parse_day(key: &str) -> Option<chrono::NaiveDate> {
 }
 
 use chrono::Datelike;
+
+/// "1/250 s", "2.5 s" for an exposure time.
+pub fn exposure_label(secs: f64) -> String {
+    if secs <= 0.0 {
+        return String::new();
+    }
+    if secs < 0.4 {
+        format!("1/{} s", (1.0 / secs).round() as u64)
+    } else {
+        format!("{} s", (secs * 10.0).round() / 10.0)
+    }
+}
+
+/// The camera line of the info pane: "ƒ/2.8 · 1/250 s · ISO 800 · 35 mm".
+pub fn exposure_line(it: &Item) -> String {
+    let mut parts = Vec::new();
+    if let Some(f) = it.fnumber.filter(|f| *f > 0.0) {
+        parts.push(format!("ƒ/{}", (f * 10.0).round() / 10.0));
+    }
+    if let Some(e) = it.exposure {
+        parts.push(exposure_label(e));
+    }
+    if let Some(i) = it.iso.filter(|i| *i > 0) {
+        parts.push(format!("ISO {i}"));
+    }
+    if let Some(f) = it.focal_mm.filter(|f| *f > 0.0) {
+        parts.push(format!("{} mm", f.round() as i64));
+    }
+    parts.join(" · ")
+}
+
+/// "Wednesday, 10 December 2026 · 14:03" for a capture time.
+pub fn when_label(dt: Option<&str>) -> String {
+    let Some(dt) = dt else { return "No Date".into() };
+    match chrono::NaiveDateTime::parse_from_str(dt.get(..19).unwrap_or(dt), "%Y:%m:%d %H:%M:%S") {
+        Ok(t) => t.format("%A, %-d %B %Y · %H:%M").to_string(),
+        Err(_) => dt.to_string(),
+    }
+}
 
 /// "0:42" / "1:02:03" for a video's length.
 pub fn duration_label(secs: f64) -> String {
@@ -469,5 +524,8 @@ mod tests {
         assert_eq!(month_title("2026:12"), "December 2026");
         assert_eq!(duration_label(62.4), "1:02");
         assert_eq!(duration_label(3723.0), "1:02:03");
+        assert_eq!(exposure_label(0.004), "1/250 s");
+        assert_eq!(exposure_label(2.5), "2.5 s");
+        assert_eq!(when_label(Some("2026:12:10 14:03:00")), "Thursday, 10 December 2026 · 14:03");
     }
 }

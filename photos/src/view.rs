@@ -181,7 +181,6 @@ impl Photos {
         let active = window.is_window_active();
         let today = chrono::Local::now().date_naive();
 
-        self.thumbs.begin_frame();
         let mut drawn = std::collections::HashMap::new();
         let mut children: Vec<AnyElement> = Vec::new();
         let rows = self.layout.visible(top - OVERSCAN, top + vh + OVERSCAN);
@@ -219,10 +218,6 @@ impl Photos {
                     }
                 }
             }
-        }
-        self.thumbs.end_frame();
-        for old in self.thumbs.evict() {
-            cx.drop_image(old, Some(window));
         }
         self.drawn = drawn;
 
@@ -262,6 +257,7 @@ impl Photos {
         .top_0()
         .left_0()
         .size_full();
+        let viewing = self.viewer.is_some();
         div()
             .relative()
             .size_full()
@@ -280,8 +276,7 @@ impl Photos {
                     .child(div().relative().w_full().h(px(self.layout.height)).opacity(level_fade).children(children)),
             )
             .child(measure)
-            .child(zoomer)
-            .child(lumen_ui::scroll::smooth(self.scroll.clone(), "photos-grid"))
+            .when(!viewing, |d| d.child(zoomer).child(lumen_ui::scroll::smooth(self.scroll.clone(), "photos-grid")))
             .into_any_element()
     }
 
@@ -440,6 +435,11 @@ impl Photos {
         if let Some(n) = &self.notice {
             return n.clone();
         }
+        if let Some(v) = &self.viewer {
+            let it = self.lib.get(&v.id);
+            let dims = it.and_then(|i| Some(format!(" · {} × {}", i.w?, i.h?))).unwrap_or_default();
+            return format!("{} of {}{dims}", group(v.pos + 1), group(self.view.len()));
+        }
         if let Status::Offline(e) = &self.status {
             return e.clone();
         }
@@ -498,6 +498,7 @@ fn group_photos(n: usize) -> String {
 impl Render for Photos {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_view();
+        self.thumbs.begin_frame();
         let content = match (&self.status, self.lib.items.is_empty()) {
             (Status::Starting, true) => placeholder("Starting the library…"),
             (Status::Loading(n), true) => placeholder(format!("Loading the library… {}", group(*n))),
@@ -510,6 +511,11 @@ impl Render for Photos {
             }),
             _ => self.grid(window, cx),
         };
+        let viewer = self.viewer_el(window, cx);
+        self.thumbs.end_frame();
+        for old in self.thumbs.evict() {
+            cx.drop_image(old, Some(window));
+        }
         chrome::window_root()
             .key_context("Photos")
             .track_focus(&self.focus)
@@ -542,6 +548,9 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_restore))
             .on_action(cx.listener(Self::on_open))
             .on_action(cx.listener(Self::on_close))
+            .on_action(cx.listener(Self::on_toggle_zoom))
+            .on_action(cx.listener(Self::on_toggle_info))
+            .on_action(cx.listener(Self::on_edit))
             .child(self.sidebar(window, cx))
             .child(
                 chrome::main_column()
@@ -552,7 +561,8 @@ impl Render for Photos {
                             .flex_1()
                             .min_h_0()
                             .child(content)
-                            .child(chrome::scroll_edge().child(self.toolbar(window, cx)).child(chrome::scroll_edge_fade())),
+                            .child(chrome::scroll_edge().child(self.toolbar(window, cx)).child(chrome::scroll_edge_fade()))
+                            .children(viewer),
                     )
                     .child(chrome::status_bar().child(div().flex_1().truncate().child(self.status_line()))),
             )

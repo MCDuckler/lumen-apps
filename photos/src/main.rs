@@ -8,6 +8,7 @@ mod library;
 mod settings;
 mod thumbs;
 mod view;
+mod viewer;
 
 use gpui::{actions, prelude::*, App, Context, FocusHandle, KeyBinding, ScrollHandle, Window};
 use layout::{Arrange, Dir, Layout, Rect};
@@ -20,7 +21,7 @@ actions!(
     [
         SelectAll, Deselect, Up, Down, Left, Right, SelectUp, SelectDown, SelectLeft, SelectRight, ZoomIn,
         ZoomOut, LevelYears, LevelMonths, LevelAll, ToggleArrange, Favorite, Hide, Reject, Rate0, Rate1, Rate2,
-        Rate3, Rate4, Rate5, Trash, Restore, Open, Close, Quit
+        Rate3, Rate4, Rate5, Trash, Restore, Open, Close, Quit, ToggleZoom, ToggleInfo, EditPhoto
     ]
 );
 
@@ -99,6 +100,10 @@ pub struct Photos {
     pub win_size: (f32, f32),
     save_due: Option<Instant>,
     cache_dirty: bool,
+    pub viewer: Option<viewer::Viewer>,
+    /// The info pane was open last time (the next photo opens with it).
+    pub viewer_info: bool,
+    pub previews: viewer::Previews,
     tx: futures::channel::mpsc::UnboundedSender<Msg>,
 }
 
@@ -140,6 +145,9 @@ impl Photos {
             win_size: saved.size,
             save_due: None,
             cache_dirty: false,
+            viewer: None,
+            viewer_info: false,
+            previews: Default::default(),
             tx,
         };
         // Messages from the workers and the event stream, applied on the UI thread.
@@ -360,6 +368,7 @@ impl Photos {
         }
         self.cards = self.make_cards();
         self.layout_key = None;
+        self.sync_viewer();
     }
 
     fn make_cards(&self) -> Vec<Card> {
@@ -527,6 +536,7 @@ impl Photos {
             return;
         }
         self.level = level;
+        self.viewer = None;
         if level == Level::All && self.tile <= MIN_TILE + 1.0 {
             self.tile = 64.0;
         }
@@ -569,6 +579,7 @@ impl Photos {
             return;
         }
         self.scope = s;
+        self.viewer = None;
         self.sel.clear();
         self.cursor = None;
         self.view_dirty = true;
@@ -664,7 +675,7 @@ impl Photos {
     }
 
     /// Scrolls so `pos` is fully in view.
-    fn reveal(&mut self, pos: usize) {
+    pub fn reveal(&mut self, pos: usize) {
         let Some(r) = self.layout.rect(pos) else { return };
         let vp = self.viewport.get();
         let top = self.scroll_y();
@@ -679,14 +690,17 @@ impl Photos {
         self.scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-off.max(0.0))));
     }
 
-    /// For now Open shows the file in the system's viewer (the in-app viewer is A2).
+    /// Opens the photo under the keyboard cursor (or the first selected) in the viewer.
     fn open_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.cursor.and_then(|c| self.item_at(c)).and_then(|i| i.path.clone()) else { return };
-        cx.background_executor()
-            .spawn(async move {
-                let _ = std::process::Command::new("xdg-open").arg(path).spawn();
-            })
-            .detach();
+        if self.level != Level::All {
+            return;
+        }
+        let pos = self.cursor.filter(|&c| self.item_at(c).is_some_and(|i| self.sel.contains(&i.id))).or_else(|| {
+            self.view.iter().position(|&i| self.sel.contains(&self.lib.items[i].id))
+        });
+        if let Some(p) = pos {
+            self.open_viewer(p, cx);
+        }
     }
 
     // ------------------------------------------------------------ edits
@@ -718,7 +732,7 @@ impl Photos {
         .detach();
     }
 
-    fn rate(&mut self, r: i32, cx: &mut Context<Self>) {
+    pub fn rate(&mut self, r: i32, cx: &mut Context<Self>) {
         self.write(move |it| it.rating = r, move |ids| api::set_rating(&ids, r), cx);
     }
 
@@ -800,27 +814,43 @@ impl Photos {
 
 impl Photos {
     fn on_select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
-        if self.level == Level::All {
+        if self.level == Level::All && self.viewer.is_none() {
             self.sel = self.view.iter().map(|&i| self.lib.items[i].id.clone()).collect();
             cx.notify();
         }
     }
     fn on_deselect(&mut self, _: &Deselect, _: &mut Window, cx: &mut Context<Self>) {
+        if self.viewer_open() {
+            self.close_viewer(cx);
+            return;
+        }
         self.sel.clear();
         self.confirm_trash = None;
         self.notice = None;
         cx.notify();
     }
     fn on_up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+        if self.viewer.is_some() {
+            return;
+        }
         self.step(Dir::Up, false, cx)
     }
     fn on_down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
+        if self.viewer.is_some() {
+            return;
+        }
         self.step(Dir::Down, false, cx)
     }
     fn on_left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
+        if self.viewer.is_some() {
+            return self.step_viewer(-1, cx);
+        }
         self.step(Dir::Left, false, cx)
     }
     fn on_right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
+        if self.viewer.is_some() {
+            return self.step_viewer(1, cx);
+        }
         self.step(Dir::Right, false, cx)
     }
     fn on_select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
@@ -835,11 +865,43 @@ impl Photos {
     fn on_select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
         self.step(Dir::Right, true, cx)
     }
-    fn on_zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_zoom_in(&mut self, _: &ZoomIn, w: &mut Window, cx: &mut Context<Self>) {
+        if self.viewer.is_some() {
+            return self.viewer_zoom_by(1.5, w, cx);
+        }
         self.zoom(1.25, None, cx)
     }
-    fn on_zoom_out(&mut self, _: &ZoomOut, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_zoom_out(&mut self, _: &ZoomOut, w: &mut Window, cx: &mut Context<Self>) {
+        if self.viewer.is_some() {
+            return self.viewer_zoom_by(1.0 / 1.5, w, cx);
+        }
         self.zoom(0.8, None, cx)
+    }
+    fn on_toggle_zoom(&mut self, _: &ToggleZoom, w: &mut Window, cx: &mut Context<Self>) {
+        if self.viewer.is_some() {
+            self.viewer_toggle_zoom(None, w, cx)
+        }
+    }
+    fn on_toggle_info(&mut self, _: &ToggleInfo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.viewer.is_none() {
+            self.open_selected(cx);
+            if self.viewer.is_none() {
+                return;
+            }
+            if self.viewer.as_ref().is_some_and(|v| v.info) {
+                return;
+            }
+        }
+        self.toggle_info(cx)
+    }
+    fn on_edit(&mut self, _: &EditPhoto, _: &mut Window, _: &mut Context<Self>) {
+        let id = match &self.viewer {
+            Some(v) => Some(v.id.clone()),
+            None => self.selected_ids().into_iter().next(),
+        };
+        if let Some(id) = id.filter(|id| self.lib.get(id).is_some_and(|i| !i.is_video())) {
+            viewer::open_editor(&id);
+        }
     }
     fn on_years(&mut self, _: &LevelYears, _: &mut Window, cx: &mut Context<Self>) {
         self.set_level(Level::Years, cx)
@@ -855,6 +917,9 @@ impl Photos {
         self.set_arrange(a, cx)
     }
     fn on_open(&mut self, _: &Open, _: &mut Window, cx: &mut Context<Self>) {
+        if self.viewer_open() {
+            return self.close_viewer(cx);
+        }
         self.open_selected(cx)
     }
     fn on_close(&mut self, _: &Close, window: &mut Window, _: &mut Context<Self>) {
@@ -908,6 +973,10 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", Open, c),
         KeyBinding::new("space", Open, c),
         KeyBinding::new("ctrl-w", Close, c),
+        KeyBinding::new("z", ToggleZoom, c),
+        KeyBinding::new("ctrl-i", ToggleInfo, c),
+        KeyBinding::new("i", ToggleInfo, c),
+        KeyBinding::new("e", EditPhoto, c),
         KeyBinding::new("ctrl-q", Quit, None),
     ]);
 }

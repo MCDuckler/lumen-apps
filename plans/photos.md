@@ -189,6 +189,17 @@ ctrl-1/2/3 levels, 0–5 rating, x reject.
       headless), cold open to first thumbs < 400 ms from mirror, RSS < 500 MB.
 
 ### A2 Viewer
+
+**Status 2026-12-11: built** (`photos/src/viewer.rs`), headless-verified on the scratch library:
+zoom-from-tile open and back into the tile, thumbnail → 2048 px `edited_preview` (neighbours
+preloaded, 7 kept), wheel/Ctrl+scroll zoom at pointer, touchpad scroll pans when zoomed, drag pan,
+double-click / `Z` fit ↔ 100 %, ←/→ + arrows + drag/2-finger swipe step with a slide, toolbar
+(back, ♥, info, Edit in Photoshopper = E1 via `photoshopper /#/edit/<id>`, delete/recover), info
+pane (`I`/Ctrl+I: date, stars, camera/lens/exposure, size, kind, path + Show in Files, OSM map
+link, client-side RGB histogram of the edited look), video poster + play in the default player.
+Trash/reject/hide in the viewer moves on to the next photo. Not done: filmstrip, compare,
+tiles past the preview's resolution, inline video (A6), albums/galleries in the info pane (A3).
+Not verified: real pinch/scroll gestures, Show in Files, Edit deep link on the live display.
 - [ ] Double-click / Space / Enter opens the photo in the window (Photos zoom-from-tile
       spring, lumen-motion); Esc / pinch-in returns to the tile.
 - [ ] Progressive: tile thumb → 1600 px `edited_preview` → tiles from `edited_preview` at

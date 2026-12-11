@@ -242,6 +242,17 @@ pub fn thumb_one(id: &str, edited: bool, size: u32) -> Result<Vec<u8>> {
     check(r)?.body_mut().with_config().limit(64 << 20).read_to_vec().map_err(|e| ApiError::Bad(e.to_string()))
 }
 
+/// The photo as it looks with its saved edit, `long_edge` px (JPEG). Unedited photos get the
+/// display preview (its own size, ~2–3k px).
+pub fn preview(id: &str, long_edge: u32, stamp: Option<f64>) -> Result<Vec<u8>> {
+    let v = stamp.map(|s| format!("&v={s}")).unwrap_or_default();
+    let r = agent()
+        .get(format!("{}/api/photos/{id}/edited_preview?long_edge={long_edge}{v}", base()))
+        .call()
+        .map_err(|e| ApiError::Offline(e.to_string()))?;
+    check(r)?.body_mut().with_config().limit(128 << 20).read_to_vec().map_err(|e| ApiError::Bad(e.to_string()))
+}
+
 // ---------------------------------------------------------------- events
 
 pub enum Event {
