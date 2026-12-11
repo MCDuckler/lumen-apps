@@ -23,7 +23,7 @@ pub fn keyboard(s: &mut Settings, window: &mut Window, cx: &mut Context<Settings
         row("Key repeat rate", conf_seg("repeat_rate", &[("Slow", "15"), ("Normal", "25"), ("Fast", "40"), ("Fastest", "60")], "25", s, window, cx)).into_any_element(),
         row("Delay until repeat", conf_seg("repeat_delay", &[("Long", "400"), ("Normal", "200"), ("Short", "150")], "200", s, window, cx)).into_any_element(),
     ]));
-    // Layouts: GNOME's input sources (the compositor reads them at login).
+    // Layouts: GNOME's input sources (the compositor watches them and applies changes live).
     let all = s.cache.layouts.get_or_insert_with(crate::sys::xkb_layouts).clone();
     let mine = s.cache.sources.get_or_insert_with(crate::sys::input_sources).clone();
     let mut v = Vec::new();
@@ -76,7 +76,7 @@ pub fn keyboard(s: &mut Settings, window: &mut Window, cx: &mut Context<Settings
             );
         }
     }
-    col = col.child(section("Input Sources")).child(rows(v)).child(note("Changes to layouts apply at the next login. The menu bar shows the layout when there is more than one."));
+    col = col.child(section("Input Sources")).child(rows(v)).child(note("Changes apply right away, and the layout you last used comes back at login. The menu bar shows the layout when there is more than one."));
     if let Some((cur, max, dev)) = kbd_light() {
         col = col.child(section("Keyboard Brightness")).child(rows(vec![row("Brightness", slide("kbd-light", cur as f32 / max.max(1) as f32, 220., window, cx, move |_, v, _| set_leds(&dev, (v * max as f32).round() as u32))).into_any_element()]));
     }
