@@ -96,9 +96,40 @@ pub fn trash_dir() -> PathBuf {
     dirs::data_dir().unwrap_or_default().join("Trash/files")
 }
 
+fn bookmarks_file() -> Option<PathBuf> {
+    dirs::config_dir().map(|c| c.join("gtk-3.0/bookmarks"))
+}
+
+/// Already in the sidebar (a user folder or a bookmark).
+pub fn is_bookmarked(places: &[Place], p: &Path) -> bool {
+    places.iter().any(|pl| pl.path.as_deref() == Some(p))
+}
+
+/// Appends `p` to the GTK bookmarks (Nautilus shows it too).
+pub fn add_bookmark(p: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let file = bookmarks_file().ok_or_else(|| std::io::Error::other("no config folder"))?;
+    if let Some(d) = file.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let mut uri = String::from("file://");
+    for b in p.to_string_lossy().bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => uri.push(b as char),
+            _ => uri.push_str(&format!("%{b:02X}")),
+        }
+    }
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&file)?;
+    if !text.is_empty() && !text.ends_with('\n') {
+        writeln!(f)?;
+    }
+    writeln!(f, "{uri}")
+}
+
 /// GTK bookmarks (~/.config/gtk-3.0/bookmarks): `file:///path [Name]` lines.
 fn bookmarks() -> Vec<(PathBuf, String)> {
-    let Some(file) = dirs::config_dir().map(|c| c.join("gtk-3.0/bookmarks")) else { return Vec::new() };
+    let Some(file) = bookmarks_file() else { return Vec::new() };
     let text = std::fs::read_to_string(file).unwrap_or_default();
     text.lines()
         .filter_map(|l| {

@@ -386,6 +386,7 @@ pub fn folder_name(p: &std::path::Path) -> String {
 impl Render for Files {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.apply_focus(window, cx);
+        self.test_menu(window, cx);
         if self.quicklook.is_some() {
             self.sync_quicklook(cx);
         }
@@ -435,6 +436,19 @@ impl Render for Files {
             .on_action(cx.listener(Self::on_find))
             .on_action(cx.listener(Self::on_goto))
             .on_action(cx.listener(Self::on_empty_trash))
+            .on_action(cx.listener(Self::on_extract))
+            .on_action(cx.listener(Self::on_compress))
+            .on_action(cx.listener(Self::on_open_with))
+            .on_action(cx.listener(Self::on_quicklook))
+            .on_action(cx.listener(Self::on_make_alias))
+            .on_action(cx.listener(Self::on_paste_into))
+            .on_action(cx.listener(Self::on_sort_by))
+            .on_action(cx.listener(Self::on_sort_ascending))
+            .on_action(cx.listener(Self::on_sort_descending))
+            .on_action(cx.listener(Self::on_new_document))
+            .on_action(cx.listener(Self::on_add_to_sidebar))
+            .on_action(cx.listener(Self::on_set_wallpaper))
+            .on_action(cx.listener(Self::on_show_enclosing))
             .on_any_mouse_down(|ev, _, cx| {
                 if ev.button == MouseButton::Left && lumen_ui::menu::is_open() {
                     lumen_ui::menu::close(cx);

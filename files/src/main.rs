@@ -3,6 +3,8 @@
 //! The look and window frame come from lumen-ui, shared by all Lumen apps.
 //! Plan: ../plans/files.md.
 
+mod apps;
+mod archive;
 mod dnd;
 mod icons;
 mod model;
@@ -34,9 +36,30 @@ actions!(
         Open, Parent, Back, Forward, ToggleHidden, IconView, ListView, SelectAll, Deselect, Up,
         Down, Left, Right, SelectUp, SelectDown, SelectLeft, SelectRight, Close, Quit, Rename,
         NewFolder, MoveToTrash, CopyItems, CutItems, PasteItems, Duplicate, CopyPath, OpenTerminal,
-        PutBack, EmptyTrash, Find, GoToFolder
+        PutBack, EmptyTrash, Find, GoToFolder, QuickLook, MakeAlias, ExtractHere, AddToSidebar,
+        SetWallpaper, ShowEnclosing, PasteInto, SortAscending, SortDescending
     ]
 );
+
+/// Open With: the app at this index of `Files::open_with`.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = files, no_json)]
+pub struct OpenWithApp(pub usize);
+
+/// Compress the selection as `archive::FORMATS[i]`.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = files, no_json)]
+pub struct Compress(pub usize);
+
+/// Sort by key (0 name, 1 date, 2 size, 3 kind).
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = files, no_json)]
+pub struct SortBy(pub usize);
+
+/// New document from `Files::templates[i]` (None in the list = an empty file).
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = files, no_json)]
+pub struct NewDocument(pub usize);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {
@@ -100,6 +123,10 @@ pub struct Files {
     pub tile_rects: std::rc::Rc<std::cell::RefCell<HashMap<std::path::PathBuf, gpui::Bounds<gpui::Pixels>>>>,
     /// `clipboard` went to the system clipboard too (so another app's copy replaces it).
     clipboard_shared: bool,
+    /// What the last context menu offered under Open With (its items carry indices).
+    open_with: Vec<apps::App>,
+    /// New Document's choices at the last context menu: None = empty file, else a template.
+    templates: Vec<Option<PathBuf>>,
 }
 
 /// The toolbar search: results from the open folder and everything below it.
@@ -163,6 +190,8 @@ impl Files {
             ql_last: Default::default(),
             tile_rects: Default::default(),
             clipboard_shared: false,
+            open_with: Vec::new(),
+            templates: Vec::new(),
         };
         f.load(dir, select, cx);
         f.watch_places(cx);
@@ -502,8 +531,13 @@ impl Files {
             self.go(p, cx);
             return;
         }
-        for e in picked {
+        // Archives unpack beside themselves (Finder, Nautilus); the rest go to their app.
+        let (unpack, open): (Vec<Entry>, Vec<Entry>) = picked.into_iter().partition(|e| archive::opens_by_extracting(&e.path));
+        for e in open {
             spawn_detached("xdg-open", &e.path);
+        }
+        if !unpack.is_empty() {
+            self.extract(unpack.into_iter().map(|e| e.path).collect(), cx);
         }
     }
 
@@ -862,42 +896,324 @@ impl Files {
         cx.notify();
         let n = self.sel.len();
         let trash = self.in_trash();
+        let picked: Vec<Entry> = self.selected_entries().cloned().collect();
+        let can_paste = self.clipboard.is_some() || cx.read_from_clipboard().and_then(|c| c.text()).is_some_and(|t| !ops::paths_from_text(&t).is_empty());
         let items = if n > 0 && trash {
-            vec![Item::new("Put Back", PutBack), Item::Separator, Item::new("Empty Trash…", EmptyTrash)]
-        } else if n > 0 {
             vec![
-                Item::new("Open", Open).key("Enter"),
+                Item::new("Put Back", PutBack),
+                Item::new("Quick Look", QuickLook).key("Space").enabled(n == 1),
                 Item::Separator,
-                Item::new("Rename…", Rename).key("F2").enabled(n == 1),
+                Item::new("Copy", CopyItems).key("Ctrl+C"),
+                Item::new("Copy Path", CopyPath),
+                Item::Separator,
+                Item::new("Empty Trash…", EmptyTrash),
+            ]
+        } else if n > 0 {
+            let first = &picked[0];
+            let one = n == 1;
+            let all_dirs = picked.iter().all(|e| e.is_dir);
+            let any_dir = picked.iter().any(|e| e.is_dir);
+            // Open With: apps for the first item's type (all files of one type, as Finder).
+            let mime = apps::mime_of(&first.path, first.is_dir);
+            let same_kind = picked.iter().all(|e| e.is_dir == first.is_dir && e.ext() == first.ext());
+            self.open_with = if same_kind && !(any_dir && !one) { apps::for_mime(&mime) } else { Vec::new() };
+            let mut with: Vec<Item> = self
+                .open_with
+                .iter()
+                .enumerate()
+                .map(|(k, a)| Item::new(if k == 0 { format!("{} (default)", a.name) } else { a.name.clone() }, OpenWithApp(k)))
+                .collect();
+            if with.len() > 1 {
+                with.insert(1, Item::Separator);
+            }
+            let name = |e: &Entry| -> String {
+                let s = e.name.to_string();
+                if s.chars().count() > 28 { format!("{}…", s.chars().take(27).collect::<String>()) } else { s }
+            };
+            let compress_label = if one { format!("Compress “{}”", name(first)) } else { format!("Compress {n} Items") };
+            let formats: Vec<Item> = archive::FORMATS.iter().enumerate().map(|(k, (label, _))| Item::new(*label, Compress(k))).collect();
+            let extractable = picked.iter().all(|e| !e.is_dir && archive::can_extract(&e.path));
+            let image = one && !first.is_dir && thumbs::in_process(&first.ext());
+            let mut v = vec![
+                Item::new("Open", Open).key("Enter"),
+                Item::sub("Open With", with),
+                Item::new("Quick Look", QuickLook).key("Space"),
+                Item::Separator,
+            ];
+            if extractable {
+                v.push(Item::new(if one { "Extract Here".to_string() } else { format!("Extract {n} Archives Here") }, ExtractHere));
+            }
+            v.extend([
+                Item::sub(compress_label, formats),
+                Item::Separator,
+                Item::new("Rename…", Rename).key("F2").enabled(one),
                 Item::new("Duplicate", Duplicate).key("Ctrl+D"),
+                Item::new("Make Alias", MakeAlias),
                 Item::new("Move to Trash", MoveToTrash).key("Delete"),
                 Item::Separator,
                 Item::new("Copy", CopyItems).key("Ctrl+C"),
                 Item::new("Cut", CutItems).key("Ctrl+X"),
-                Item::new("Copy Path", CopyPath),
-                Item::Separator,
-                Item::new("Open in Terminal", OpenTerminal).enabled(n == 1 && self.selected_entries().all(|e| e.is_dir)),
-            ]
+            ]);
+            if one && first.is_dir {
+                v.push(Item::new("Paste Into Folder", PasteInto).enabled(can_paste));
+            }
+            v.push(Item::new(if one { "Copy Path" } else { "Copy Paths" }, CopyPath));
+            v.push(Item::Separator);
+            if self.searching() && one {
+                v.push(Item::new("Show in Enclosing Folder", ShowEnclosing));
+            }
+            if image {
+                v.push(Item::new("Set as Wallpaper", SetWallpaper));
+            }
+            if one && all_dirs {
+                v.push(Item::new("Add to Sidebar", AddToSidebar).enabled(!model::is_bookmarked(&self.places, &first.path)));
+            }
+            if one && all_dirs {
+                v.push(Item::new("Open in Terminal", OpenTerminal));
+            }
+            if matches!(v.last(), Some(Item::Separator)) {
+                v.pop();
+            }
+            v
         } else if trash {
             vec![Item::new("Empty Trash…", EmptyTrash).enabled(!self.entries.is_empty())]
         } else {
-            let can_paste = self.clipboard.is_some() || cx.read_from_clipboard().and_then(|c| c.text()).is_some_and(|t| !ops::paths_from_text(&t).is_empty());
+            self.templates = std::iter::once(None).chain(templates().into_iter().map(Some)).collect();
+            let docs: Vec<Item> = self
+                .templates
+                .iter()
+                .enumerate()
+                .map(|(k, t)| match t {
+                    None => Item::new("Empty File", NewDocument(k)),
+                    Some(p) => Item::new(archive::stem(p), NewDocument(k)),
+                })
+                .collect();
+            let docs = if docs.len() > 1 {
+                let mut d = docs;
+                d.insert(1, Item::Separator);
+                d
+            } else {
+                docs
+            };
+            let k = self.sort.key;
+            let sort = vec![
+                Item::new("Name", SortBy(0)).checked(k == SortKey::Name),
+                Item::new("Date Modified", SortBy(1)).checked(k == SortKey::Modified),
+                Item::new("Size", SortBy(2)).checked(k == SortKey::Size),
+                Item::new("Kind", SortBy(3)).checked(k == SortKey::Kind),
+                Item::Separator,
+                Item::new("Ascending", SortAscending).checked(self.sort.ascending),
+                Item::new("Descending", SortDescending).checked(!self.sort.ascending),
+            ];
             vec![
                 Item::new("New Folder", NewFolder).key("Ctrl+Shift+N"),
+                Item::sub("New Document", docs),
                 Item::new("Paste", PasteItems).key("Ctrl+V").enabled(can_paste),
                 Item::Separator,
                 Item::new("as Icons", IconView).key("Ctrl+1").checked(self.mode == ViewMode::Icons),
                 Item::new("as List", ListView).key("Ctrl+2").checked(self.mode == ViewMode::List),
+                Item::sub("Sort By", sort),
                 Item::new("Show Hidden Files", ToggleHidden).key("Ctrl+H").checked(self.show_hidden),
                 Item::Separator,
+                Item::new("Select All", SelectAll).key("Ctrl+A").enabled(!self.entries.is_empty()),
+                Item::new("Copy Path", CopyPath),
+                Item::new("Add to Sidebar", AddToSidebar).enabled(!model::is_bookmarked(&self.places, &self.dir)),
                 Item::new("Open in Terminal", OpenTerminal),
             ]
         };
         lumen_ui::menu::open(window, at, items, cx);
     }
 
+    /// Test hook (headless has no input): LUMEN_FILES_MENU="X,Y[,NAME]" right-clicks at X,Y
+    /// once the folder is listed, on the entry NAME if given (else empty space). With
+    /// LUMEN_UI_MENU_SUB=ROW lumen-ui then opens that row's submenu.
+    fn test_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        thread_local!(static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        if DONE.with(|d| d.get()) || self.entries.is_empty() {
+            return;
+        }
+        let Ok(spec) = std::env::var("LUMEN_FILES_MENU") else {
+            DONE.with(|d| d.set(true));
+            return;
+        };
+        DONE.with(|d| d.set(true));
+        let mut parts = spec.splitn(3, ',');
+        let (Some(x), Some(y)) = (parts.next().and_then(|v| v.parse::<f32>().ok()), parts.next().and_then(|v| v.parse::<f32>().ok())) else { return };
+        let i = parts.next().and_then(|n| self.entries.iter().position(|e| e.name.as_ref() == n));
+        let at = gpui::point(gpui::px(x), gpui::px(y));
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(1500)).await;
+            let _ = this.update_in(cx, |this, window, cx| this.context_menu(i, at, window, cx));
+        })
+        .detach();
+    }
+
+    /// Unpacks archives next to themselves, one after the other.
+    fn extract(&mut self, archives: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let n = archives.len();
+        let what = if n == 1 {
+            format!("Extracting “{}”…", archives[0].file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default())
+        } else {
+            format!("Extracting {n} archives…")
+        };
+        self.run_op(what, move || {
+            let mut made = Vec::new();
+            for a in &archives {
+                let dest = a.parent().unwrap_or(std::path::Path::new("/"));
+                made.push(archive::extract(a, dest)?);
+            }
+            Ok(made)
+        }, cx);
+    }
+
+    pub fn on_extract(&mut self, _: &ExtractHere, _: &mut Window, cx: &mut Context<Self>) {
+        let paths: Vec<PathBuf> = self.selected_entries().filter(|e| !e.is_dir && archive::can_extract(&e.path)).map(|e| e.path.clone()).collect();
+        if !paths.is_empty() {
+            self.extract(paths, cx);
+        }
+    }
+
+    pub fn on_compress(&mut self, a: &Compress, _: &mut Window, cx: &mut Context<Self>) {
+        let paths = self.selected_paths();
+        let Some((_, suffix)) = archive::FORMATS.get(a.0) else { return };
+        if paths.is_empty() || self.in_trash() {
+            return;
+        }
+        let dest = paths[0].parent().map(PathBuf::from).unwrap_or_else(|| self.dir.clone());
+        let n = paths.len();
+        let what = if n == 1 {
+            format!("Compressing “{}”…", paths[0].file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default())
+        } else {
+            format!("Compressing {n} items…")
+        };
+        self.run_op(what, move || archive::compress(&paths, &dest, suffix).map(|p| vec![p]), cx);
+    }
+
+    pub fn on_open_with(&mut self, a: &OpenWithApp, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(app) = self.open_with.get(a.0).cloned() else { return };
+        let paths = self.selected_paths();
+        if let Err(e) = apps::launch(&app, &paths) {
+            self.notice = Some(format!("Couldn't start {}: {e}", app.name));
+            cx.notify();
+        }
+    }
+
+    pub fn on_quicklook(&mut self, _: &QuickLook, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_quicklook(cx);
+    }
+
+    /// Finder's alias = a symlink "name alias" beside the original.
+    pub fn on_make_alias(&mut self, _: &MakeAlias, _: &mut Window, cx: &mut Context<Self>) {
+        let paths = self.selected_paths();
+        if paths.is_empty() || self.in_trash() {
+            return;
+        }
+        self.run_op("Making aliases…".into(), move || {
+            let mut made = Vec::new();
+            for p in &paths {
+                let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else { continue };
+                let name = name.to_string_lossy();
+                let (stem, ext) = if p.is_dir() { (name.as_ref(), "") } else { ops::split_ext(&name) };
+                let to = ops::free_name(dir, &format!("{stem} alias{ext}"));
+                std::os::unix::fs::symlink(p, &to)?;
+                made.push(to);
+            }
+            Ok(made)
+        }, cx);
+    }
+
+    pub fn on_paste_into(&mut self, _: &PasteInto, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.selected_entries().find(|e| e.is_dir).map(|e| e.path.clone()) else { return };
+        // Paste with the folder as the open one, then back.
+        let here = std::mem::replace(&mut self.dir, target);
+        self.on_paste(&PasteItems, window, cx);
+        self.dir = here;
+    }
+
+    pub fn on_sort_by(&mut self, a: &SortBy, _: &mut Window, cx: &mut Context<Self>) {
+        let key = [SortKey::Name, SortKey::Modified, SortKey::Size, SortKey::Kind][a.0.min(3)];
+        if key != self.sort.key {
+            self.set_sort(key, cx);
+        }
+    }
+
+    pub fn on_sort_ascending(&mut self, _: &SortAscending, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.sort.ascending {
+            self.set_sort(self.sort.key, cx);
+        }
+    }
+
+    pub fn on_sort_descending(&mut self, _: &SortDescending, _: &mut Window, cx: &mut Context<Self>) {
+        if self.sort.ascending {
+            self.set_sort(self.sort.key, cx);
+        }
+    }
+
+    pub fn on_new_document(&mut self, a: &NewDocument, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(t) = self.templates.get(a.0).cloned() else { return };
+        if self.in_trash() {
+            return;
+        }
+        let made = match &t {
+            None => {
+                let p = ops::free_name(&self.dir, "untitled");
+                std::fs::File::create_new(&p).map(|_| p)
+            }
+            Some(src) => {
+                let name = src.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "untitled".into());
+                let p = ops::free_name(&self.dir, &name);
+                std::fs::copy(src, &p).map(|_| p)
+            }
+        };
+        match made {
+            Ok(p) => {
+                self.rename_after_load = Some(p);
+                self.reload(cx);
+            }
+            Err(e) => {
+                self.notice = Some(e.to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn on_add_to_sidebar(&mut self, _: &AddToSidebar, _: &mut Window, cx: &mut Context<Self>) {
+        let dir = self.selected_entries().find(|e| e.is_dir).map(|e| e.path.clone()).unwrap_or_else(|| self.dir.clone());
+        match model::add_bookmark(&dir) {
+            Ok(()) => {
+                self.places = model::places();
+                self.notice = Some(format!("“{}” added to the sidebar", dir.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| dir.display().to_string())));
+            }
+            Err(e) => self.notice = Some(e.to_string()),
+        }
+        cx.notify();
+    }
+
+    /// GNOME's wallpaper keys (Lumen follows them with `wallpaper = gnome`).
+    pub fn on_set_wallpaper(&mut self, _: &SetWallpaper, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.selected_entries().next().map(|e| e.path.clone()) else { return };
+        let uri = format!("file://{}", p.display());
+        let ok = ["picture-uri", "picture-uri-dark"].iter().all(|k| {
+            std::process::Command::new("gsettings").args(["set", "org.gnome.desktop.background", k, &uri]).status().is_ok_and(|s| s.success())
+        });
+        self.notice = Some(if ok { "Wallpaper set".into() } else { "Couldn't set the wallpaper".into() });
+        cx.notify();
+    }
+
+    pub fn on_show_enclosing(&mut self, _: &ShowEnclosing, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.selected_entries().next().map(|e| e.path.clone()) else { return };
+        let Some(dir) = p.parent().map(PathBuf::from) else { return };
+        self.end_search(cx);
+        self.back.push(std::mem::take(&mut self.dir));
+        self.forward.clear();
+        self.load(dir, Some(p), cx);
+    }
+
     pub fn on_copy_path(&mut self, _: &CopyPath, _: &mut Window, cx: &mut Context<Self>) {
-        let paths: Vec<String> = self.selected_paths().iter().map(|p| p.display().to_string()).collect();
+        let mut paths: Vec<String> = self.selected_paths().iter().map(|p| p.display().to_string()).collect();
+        if paths.is_empty() {
+            paths.push(self.dir.display().to_string()); // on empty space: the open folder
+        }
         if !paths.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(paths.join("\n")));
             self.notice = Some(if paths.len() == 1 { "Path copied".into() } else { format!("{} paths copied", paths.len()) });
@@ -1155,6 +1471,17 @@ pub fn expand_path(text: &str, base: &std::path::Path) -> PathBuf {
         }
     }
     out
+}
+
+/// New Document's templates: the files in the user's Templates folder (Nautilus).
+fn templates() -> Vec<PathBuf> {
+    let Some(dir) = dirs::template_dir().filter(|t| Some(t) != dirs::home_dir().as_ref()) else { return Vec::new() };
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_file() && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))).collect())
+        .unwrap_or_default();
+    v.sort();
+    v.truncate(20);
+    v
 }
 
 pub fn plural(n: usize) -> &'static str {

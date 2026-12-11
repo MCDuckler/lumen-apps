@@ -148,7 +148,7 @@ fn thumbnailers() -> &'static HashMap<String, String> {
 }
 
 /// Extension → mime type, from shared-mime-info's simple `*.ext` globs.
-fn mime_of(ext: &str) -> Option<&'static str> {
+pub fn mime_of(ext: &str) -> Option<&'static str> {
     static G: OnceLock<HashMap<String, String>> = OnceLock::new();
     let g = G.get_or_init(|| {
         let mut map = HashMap::new();

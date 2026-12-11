@@ -39,6 +39,11 @@ pub fn load(e: &Entry) -> Preview {
             return Preview::Image(t);
         }
     }
+    if crate::archive::can_extract(&e.path) {
+        if let Some(list) = crate::archive::listing(&e.path, TEXT_LINES) {
+            return Preview::Text(list);
+        }
+    }
     text_head(&e.path).map_or(Preview::Info, Preview::Text)
 }
 

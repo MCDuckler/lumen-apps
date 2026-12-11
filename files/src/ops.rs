@@ -19,7 +19,7 @@ pub fn free_name(dir: &Path, name: &str) -> PathBuf {
 /// "photo.tar.gz" → ("photo", ".tar.gz") for the common double extensions; folders and dot
 /// files keep their whole name as the stem.
 pub fn split_ext(name: &str) -> (&str, &str) {
-    for double in [".tar.gz", ".tar.xz", ".tar.zst", ".tar.bz2"] {
+    for double in [".tar.gz", ".tar.xz", ".tar.zst", ".tar.bz2", ".tar.lz4", ".tar.lz", ".tar.lzma", ".tar.Z"] {
         if name.len() > double.len() && name.ends_with(double) {
             return name.split_at(name.len() - double.len());
         }
