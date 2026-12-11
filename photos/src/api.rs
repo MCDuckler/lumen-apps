@@ -336,6 +336,28 @@ pub fn imports() -> Result<Vec<(String, f64, Vec<String>)>> {
     Ok(out)
 }
 
+// ---------------------------------------------------------------- caption + keywords
+
+/// `caption`: Some("") clears it, None leaves it.
+pub fn set_meta(ids: &[String], caption: Option<&str>, add: &[String], remove: &[String]) -> Result<()> {
+    let mut body = json!({"photo_ids": ids, "add_keywords": add, "remove_keywords": remove});
+    if let Some(c) = caption {
+        body["caption"] = c.into();
+    }
+    post_json("/api/photos/meta", &body).map(|_| ())
+}
+
+/// Every keyword in use with its count, most used first.
+pub fn keywords() -> Result<Vec<(String, usize)>> {
+    let v = get_json("/api/keywords")?;
+    Ok(v["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|k| Some((k["keyword"].as_str()?.to_string(), k["count"].as_u64().unwrap_or(0) as usize)))
+        .collect())
+}
+
 // ---------------------------------------------------------------- export, import, galleries
 
 /// Starts a server-side render of these photos (their edits at `long_edge` / `quality`).

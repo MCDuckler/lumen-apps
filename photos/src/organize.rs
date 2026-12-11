@@ -37,6 +37,10 @@ pub enum Op {
     /// Pasted adjustments: `undoing` puts each photo's own recipe back (None = unedited),
     /// otherwise the paste is laid on again.
     Recipes { olds: Vec<(String, Option<(Value, Option<i64>)>)>, paste: Value, fields: Vec<String>, undoing: bool },
+    /// Give (`add`) or take away a keyword; `ids` = only the photos it changes.
+    Keyword { ids: Vec<String>, keyword: String, add: bool },
+    /// Each photo's caption (None = none).
+    Caption(Vec<(String, Option<String>)>),
 }
 
 /// Recipe fields that belong to one photo (its framing and output): never copied.
@@ -55,6 +59,9 @@ impl Op {
             Op::Rotate(..) => "Rotate",
             Op::Recipes { undoing: true, .. } => "Paste Adjustments",
             Op::Recipes { .. } => "Undo Paste",
+            Op::Keyword { add: true, .. } => "Remove Keyword",
+            Op::Keyword { .. } => "Add Keyword",
+            Op::Caption(_) => "Caption",
         }
     }
 }
@@ -89,6 +96,7 @@ pub enum Sheet {
     Export { ids: Vec<String> },
     Publish { album: i64, input: Entity<TextInput>, _sub: Subscription },
     Unpublish { gallery: i64 },
+    Keywords { ids: Vec<String>, input: Entity<TextInput>, _sub: Subscription },
 }
 
 #[derive(Default)]
@@ -259,6 +267,8 @@ impl Photos {
             Op::AlbumRemove(a, ids) => Op::AlbumAdd(*a, ids.clone()),
             Op::Rotate(ids, d) => Op::Rotate(ids.clone(), -d),
             Op::Recipes { olds, paste, fields, undoing } => Op::Recipes { olds: olds.clone(), paste: paste.clone(), fields: fields.clone(), undoing: !undoing },
+            Op::Keyword { ids, keyword, add } => Op::Keyword { ids: ids.clone(), keyword: keyword.clone(), add: !add },
+            Op::Caption(p) => Op::Caption(p.iter().filter_map(|(id, _)| Some((id.clone(), self.lib.get(id)?.caption.clone()))).collect()),
         };
         // locally
         let lib = &mut self.lib;
@@ -281,6 +291,16 @@ impl Photos {
             // A quarter turn swaps the tile's sides now; the server's edit brings the rest.
             Op::Rotate(ids, d) if d % 180 != 0 => ids.iter().for_each(|id| lib.edit(id, |it| std::mem::swap(&mut it.w, &mut it.h))),
             Op::Rotate(..) | Op::Recipes { .. } => {}
+            Op::Keyword { ids, keyword, add } => ids.iter().for_each(|id| {
+                lib.edit(id, |it| {
+                    let k = keyword.to_lowercase();
+                    it.keywords.retain(|x| x.to_lowercase() != k);
+                    if *add {
+                        it.keywords.push(keyword.clone());
+                    }
+                })
+            }),
+            Op::Caption(p) => p.iter().for_each(|(id, c)| lib.edit(id, |it| it.caption = c.clone())),
         }
         self.view_dirty = true;
         self.cache_dirty = true;
@@ -293,6 +313,21 @@ impl Photos {
                 Op::Trash(ids) => api::trash(&ids, true).map(|_| ()),
                 Op::Restore(ids) => api::restore(&ids).map(|_| ()),
                 Op::AlbumAdd(a, ids) => api::album_add(a, &ids),
+                Op::Keyword { ids, keyword, add } => {
+                    let k = vec![keyword];
+                    if add { api::set_meta(&ids, None, &k, &[]) } else { api::set_meta(&ids, None, &[], &k) }
+                }
+                Op::Caption(p) => {
+                    // One request per distinct caption.
+                    let mut groups: Vec<(Option<String>, Vec<String>)> = Vec::new();
+                    for (id, c) in p {
+                        match groups.iter_mut().find(|(k, _)| *k == c) {
+                            Some((_, ids)) => ids.push(id),
+                            None => groups.push((c, vec![id])),
+                        }
+                    }
+                    groups.into_iter().try_for_each(|(c, ids)| api::set_meta(&ids, Some(c.as_deref().unwrap_or("")), &[], &[]))
+                }
                 Op::AlbumRemove(a, ids) => api::album_remove(a, &ids),
                 Op::Rotate(ids, d) => ids.iter().try_for_each(|id| {
                     let (mut r, preset) = api::get_edit(id)?.unwrap_or((serde_json::json!({}), None));
@@ -561,6 +596,11 @@ impl Photos {
                 self.publish(album, title, cx);
             }
             Sheet::Unpublish { gallery } => self.unpublish(gallery, cx),
+            // Done: a keyword still in the field is added first.
+            Sheet::Keywords { ids, input, .. } => {
+                let text = input.read(cx).text().to_string();
+                self.set_keyword(ids, &text, true, cx);
+            }
             Sheet::Rename { album, input, .. } => {
                 let name = input.read(cx).text().trim().to_string();
                 if name.is_empty() || self.album(album).is_some_and(|a| a.name == name) {
@@ -630,6 +670,7 @@ impl Photos {
                 MenuItem::Separator,
                 MenuItem::new("New Album with Selection…", NewAlbum).key("Ctrl+N"),
                 MenuItem::new("Add to Album…", AddToAlbum).key("Ctrl+Shift+A").enabled(!self.org.albums.is_empty()),
+                MenuItem::new("Keywords…", crate::Keywords).key("Ctrl+Shift+K"),
             ]);
             if matches!(self.scope, Scope::Album(_)) {
                 items.push(MenuItem::new("Remove from Album", RemoveFromAlbum).key("Delete"));
@@ -798,6 +839,12 @@ impl Photos {
                     ))
                     .into_any_element(),
                 "Publish",
+                false,
+            ),
+            Sheet::Keywords { ids, input, .. } => (
+                format!("Keywords for {} {}", ids.len(), if ids.len() == 1 { "Photo" } else { "Photos" }),
+                self.keywords_body(ids, input, cx),
+                "Done",
                 false,
             ),
             Sheet::Unpublish { gallery } => {

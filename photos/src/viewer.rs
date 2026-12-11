@@ -790,6 +790,9 @@ impl Photos {
                 .child(div().text_size(px(12.)).text_color(rgb(dim)).child(library::when_label(it.capture_dt.as_deref())))
                 .into_any_element(),
         );
+        if let Some(m) = self.meta_section(it, cx) {
+            body.push(m);
+        }
         // rating: click a star to set it, the same star again to clear
         let rating = it.rating.max(0);
         body.push(

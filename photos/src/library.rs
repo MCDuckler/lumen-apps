@@ -56,14 +56,38 @@ pub struct Item {
     pub focal_mm: Option<f64>,
     #[serde(default)]
     pub fnumber: Option<f64>,
-    /// Seconds.
-    #[serde(default)]
+    /// Seconds. P3K sends the EXIF text ("1/160", "2.5"); numbers are read too.
+    #[serde(default, deserialize_with = "seconds")]
     pub exposure: Option<f64>,
     #[serde(default)]
     pub iso: Option<i64>,
     /// [lat, lon].
     #[serde(default)]
     pub gps: Option<[f64; 2]>,
+    #[serde(default)]
+    pub caption: Option<String>,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+}
+
+/// An exposure time: a number, or text like "1/160" or "2.5" (anything else: none).
+fn seconds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(match v {
+        Some(serde_json::Value::Number(n)) => n.as_f64(),
+        Some(serde_json::Value::String(s)) => {
+            let s = s.trim().trim_end_matches('s').trim();
+            match s.split_once('/') {
+                Some((a, b)) => match (a.trim().parse::<f64>(), b.trim().parse::<f64>()) {
+                    (Ok(a), Ok(b)) if b != 0.0 => Some(a / b),
+                    _ => None,
+                },
+                None => s.parse().ok(),
+            }
+        }
+        _ => None,
+    }
+    .filter(|x: &f64| x.is_finite() && *x > 0.0))
 }
 
 fn raw() -> String {
@@ -340,7 +364,7 @@ impl Library {
                 _ => {
                     let Some(it) = self.get_mut(&pid) else {
                         // A change to something we don't hold yet: fetch it.
-                        if matches!(kind, "rating" | "flag" | "edit" | "edit_delete" | "trash") {
+                        if matches!(kind, "rating" | "flag" | "edit" | "edit_delete" | "trash" | "meta") {
                             out.fetch.push(pid);
                         }
                         continue;
@@ -367,6 +391,8 @@ impl Library {
                             out.fetch.push(pid);
                         }
                         "trash" => it.deleted_at = p["deleted_at"].as_f64().or(r["ts"].as_f64()),
+                        // Caption / keywords: the row says what each photo has now.
+                        "meta" => out.fetch.push(pid),
                         _ => {}
                     }
                 }
@@ -405,7 +431,7 @@ impl Library {
     }
 }
 
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 struct CacheFile {
@@ -501,6 +527,16 @@ pub fn duration_label(secs: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exposure_text() {
+        let e = |j: &str| serde_json::from_str::<Item>(&format!(r#"{{"id":"a","exposure":{j}}}"#)).unwrap().exposure;
+        assert_eq!(e(r#""1/160""#), Some(1.0 / 160.0));
+        assert_eq!(e(r#""2.5""#), Some(2.5));
+        assert_eq!(e("0.004"), Some(0.004));
+        assert_eq!(e("null"), None);
+        assert_eq!(e(r#""n/a""#), None);
+    }
     use serde_json::json;
 
     pub fn item(id: &str, dt: &str) -> Item {

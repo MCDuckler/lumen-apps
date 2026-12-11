@@ -8,6 +8,8 @@ mod library;
 mod organize;
 mod settings;
 mod share;
+mod find;
+mod search;
 mod thumbs;
 mod view;
 mod viewer;
@@ -27,7 +29,7 @@ actions!(
         AddToAlbum, RemoveFromAlbum, RenameAlbum, DeleteAlbum, Undo, Redo, ShowInFiles, TrashForce, SheetConfirm,
         SheetCancel, RotateLeft, RotateRight, CopyAdjustments, PasteAdjustments, Cull, ToggleStrip, ToggleUnrated,
         ExportPhotos, CopyPhotos, SetWallpaper, OpenDefault, PublishAlbum, CopyGalleryLink, OpenGallery, SyncGallery,
-        Unpublish
+        Unpublish, Search, Keywords
     ]
 );
 
@@ -114,6 +116,7 @@ pub struct Photos {
     pub previews: viewer::Previews,
     pub org: organize::Organize,
     pub share: share::Share,
+    pub find: find::Find,
     /// Section keys per position when the view has its own grouping (duplicates).
     pub group_keys: Option<Vec<String>>,
     tx: futures::channel::mpsc::UnboundedSender<Msg>,
@@ -163,6 +166,7 @@ impl Photos {
             previews: Default::default(),
             org: Default::default(),
             share: Default::default(),
+            find: Default::default(),
             group_keys: None,
             tx,
         };
@@ -256,6 +260,7 @@ impl Photos {
             let since = this.update(cx, |t, cx| {
                 t.load_albums(cx);
                 t.load_galleries(cx);
+                t.load_keywords(cx);
                 t.lib.head
             })
             .unwrap_or(0);
@@ -406,6 +411,7 @@ impl Photos {
             }
             s => self.lib.view(s, self.source),
         };
+        self.apply_search();
         self.view_gen += 1;
         let shown: HashSet<&str> = self.view.iter().map(|&i| self.lib.items[i].id.as_str()).collect();
         self.sel.retain(|id| shown.contains(id.as_str()));
@@ -924,6 +930,10 @@ impl Photos {
             self.close_viewer(cx);
             return;
         }
+        if self.sel.is_empty() && (self.find.field.is_some() || self.find.searching()) {
+            self.close_search(cx);
+            return;
+        }
         self.sel.clear();
         self.confirm_trash = None;
         self.notice = None;
@@ -1079,6 +1089,12 @@ impl Photos {
     fn on_redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
         self.redo(cx)
     }
+    fn on_search(&mut self, _: &Search, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_search(window, cx)
+    }
+    fn on_keywords(&mut self, _: &Keywords, _: &mut Window, cx: &mut Context<Self>) {
+        self.open_keywords(cx)
+    }
     fn on_export_photos(&mut self, _: &ExportPhotos, _: &mut Window, cx: &mut Context<Self>) {
         self.open_export(cx)
     }
@@ -1114,11 +1130,19 @@ impl Photos {
             let _ = std::process::Command::new(bin.as_deref().unwrap_or("lumen-files".as_ref())).arg(dir).spawn();
         }
     }
-    fn on_sheet_confirm(&mut self, _: &SheetConfirm, _: &mut Window, cx: &mut Context<Self>) {
-        self.sheet_confirm(cx)
+    /// Enter while a sheet is open or one of our fields has the keyboard.
+    fn on_sheet_confirm(&mut self, _: &SheetConfirm, window: &mut Window, cx: &mut Context<Self>) {
+        if self.org.sheet.is_some() {
+            return self.sheet_confirm(cx);
+        }
+        self.submit_field(window, cx)
     }
-    fn on_sheet_cancel(&mut self, _: &SheetCancel, _: &mut Window, cx: &mut Context<Self>) {
-        self.close_sheet(cx)
+    /// Escape while a sheet is open or one of our fields has the keyboard.
+    fn on_sheet_cancel(&mut self, _: &SheetCancel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.org.sheet.is_some() {
+            return self.close_sheet(cx);
+        }
+        self.leave_field(window, cx)
     }
 
     fn on_open(&mut self, _: &Open, _: &mut Window, cx: &mut Context<Self>) {
@@ -1176,6 +1200,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-delete", TrashForce, c),
         KeyBinding::new("ctrl-n", NewAlbum, c),
         KeyBinding::new("ctrl-shift-e", ExportPhotos, c),
+        KeyBinding::new("ctrl-f", Search, c),
+        KeyBinding::new("ctrl-shift-k", Keywords, c),
         KeyBinding::new("ctrl-c", CopyPhotos, c),
         KeyBinding::new("[", RotateLeft, c),
         KeyBinding::new("]", RotateRight, c),

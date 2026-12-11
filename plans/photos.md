@@ -292,6 +292,19 @@ drops, screenshot banner, Spotlight provider, wallpaper shuffle, Sync to iPhone,
       Settings › Wallpaper reading the album via P3K.
 
 ### A5 Find and remember
+
+**Status 2026-12-11: part 1 built** (`photos/src/search.rs`, `find.rs`; P3K a30aff4 captions +
+keywords: columns, `POST /photos/meta`, `GET /keywords`, "meta" change, XMP dc:description /
+dc:subject). Search field (Ctrl+F or toolbar button) narrows the current view as you type: words
+(file name, caption, keywords, camera, lens), years, months ("aug", "august 2025"), today /
+yesterday / this-last week / month / year, ★4 / 4* / ****, fav, edited, video, raw, screenshot,
+camera names (a7 iii → ILCE-7M3); subtitle "N results · tokens", Esc closes. Info pane: caption
+and keywords (chips with ×, suggestions from the library). Keywords sheet (Ctrl+Shift+K, menu)
+for a selection. Both undoable. Enter/Esc in our fields are handled by the root (its
+PhotosSheet context outranks the field's own keys). Also fixed: P3K sends exposure as text
+("1/160"); the client read only numbers and would have failed to load the real library.
+Still to do: semantic search, Places map, People, Memories, For You; token chips UI; album
+names as tokens; Ctrl+A in lumen-ui TextInput.
 - [ ] Search field (Ctrl+F, toolbar): tokens for date ("2026", "august", "last week"),
       camera, lens, filename, album, kind, rating (`★4`), favourite, edited; token chips like
       Photos; results as a grid with counts per token.

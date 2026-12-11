@@ -126,7 +126,18 @@ impl Photos {
                     .child(div().text_size(px(11.)).text_color(rgb(pal().text_dim)).truncate().child(self.subtitle())),
             )
             .child(div().flex_1());
-        let tb = if self.scope == Scope::Library {
+        let searching = self.find.field.is_some();
+        let tb = match self.search_field() {
+            Some(f) => tb.child(f),
+            None => tb.child(
+                capsule("search").child(
+                    capsule_button("search-btn", "edit-find", true, false)
+                        .tooltip(tip("Search (Ctrl+F)"))
+                        .on_click(cx.listener(|this, _, w, cx| this.open_search(w, cx))),
+                ),
+            ),
+        };
+        let tb = if self.scope == Scope::Library && !searching {
             tb.child(lumen_ui::controls::segmented_text(
                 "level",
                 &["Years", "Months", "All Photos"],
@@ -193,6 +204,9 @@ impl Photos {
 
     /// The date range at the top of the view ("August 2026").
     fn subtitle(&self) -> String {
+        if let Some(s) = self.search_subtitle() {
+            return s;
+        }
         match &self.status {
             Status::Starting => return "Starting the library…".into(),
             Status::Loading(n) => return format!("Loading the library… {}", group(*n)),
@@ -574,12 +588,14 @@ fn group_photos(n: usize) -> String {
 
 impl Render for Photos {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_meta_fields(cx);
         self.refresh_view();
         self.thumbs.begin_frame();
         let content = match (&self.status, self.lib.items.is_empty()) {
             (Status::Starting, true) => placeholder("Starting the library…"),
             (Status::Loading(n), true) => placeholder(format!("Loading the library… {}", group(*n))),
             (Status::Offline(e), true) => placeholder(format!("Photos can't reach the library. {e}")),
+            _ if self.view.is_empty() && self.find.searching() => placeholder("No Results"),
             _ if self.view.is_empty() => placeholder(match self.scope {
                 Scope::Favorites => "No Favourites",
                 Scope::Deleted => "No Recently Deleted Items",
@@ -601,7 +617,7 @@ impl Render for Photos {
         chrome::window_root()
             .drag_over::<gpui::ExternalPaths>(|s, _, _, _| s.bg(rgba(pal().accent_drop)))
             .on_drop(cx.listener(|this, p: &gpui::ExternalPaths, _, cx| this.on_files_dropped(p, cx)))
-            .key_context(if self.org.sheet.is_some() { "PhotosSheet" } else { "Photos" })
+            .key_context(if self.org.sheet.is_some() || self.typing(window, cx) { "PhotosSheet" } else { "Photos" })
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_select_all))
             .on_action(cx.listener(Self::on_deselect))
@@ -659,6 +675,8 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_open_gallery))
             .on_action(cx.listener(Self::on_sync_gallery))
             .on_action(cx.listener(Self::on_unpublish))
+            .on_action(cx.listener(Self::on_search))
+            .on_action(cx.listener(Self::on_keywords))
             .on_action(cx.listener(Self::on_toggle_zoom))
             .on_action(cx.listener(Self::on_toggle_info))
             .on_action(cx.listener(Self::on_edit))
