@@ -26,8 +26,11 @@ pub enum Token {
 const MONTHS: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
 
 /// Marketing names for the bodies' EXIF models (lower case, spaces allowed in the query).
-const CAMERAS: [(&str, &str, &str); 10] = [
+const CAMERAS: [(&str, &str, &str); 13] = [
     ("a7 iii", "ilce-7m3", "a7 III"),
+    ("a7 ii", "ilce-7m2", "a7 II"),
+    ("a7ii", "ilce-7m2", "a7 II"),
+    ("a5000", "ilce-5000", "a5000"),
     ("a7iii", "ilce-7m3", "a7 III"),
     ("a7 iv", "ilce-7m4", "a7 IV"),
     ("a7iv", "ilce-7m4", "a7 IV"),
