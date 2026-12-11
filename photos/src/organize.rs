@@ -1,0 +1,722 @@
+//! Organising: albums (Photoshopper's, so they can feed published galleries), duplicates,
+//! undo/redo of every library change, the context menus, sheets (new album, rename, confirm,
+//! album picker) and dragging photos onto albums or out to other apps.
+//!
+//! Albums are the publish gesture in Photoshopper: adding a photo to an album that feeds a
+//! gallery puts it online, deleting such an album takes the gallery down. Both say so first.
+
+use crate::{api, library::Scope, Photos};
+use gpui::{
+    div, prelude::*, px, rgb, rgba, App, Context, Entity, ExternalDragPayload, FileDragPaths, FocusHandle, Focusable,
+    MouseButton, MouseDownEvent, Pixels, Point, Render, Subscription, WeakEntity, Window,
+};
+use lumen_ui::{
+    controls::{button, button_prominent, symbol},
+    input::{InputEvent, TextInput},
+    menu::Item as MenuItem,
+    theme::*,
+};
+use serde_json::Value;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+/// A change that can be made again: what Ctrl+Z does is the op recorded for the last change.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Op {
+    Rating(Vec<(String, i32)>),
+    Favorite(Vec<(String, bool)>),
+    Hidden(Vec<(String, bool)>),
+    Trash(Vec<String>),
+    Restore(Vec<String>),
+    AlbumAdd(i64, Vec<String>),
+    AlbumRemove(i64, Vec<String>),
+}
+
+impl Op {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Op::Rating(_) => "Rating",
+            Op::Favorite(_) => "Favourite",
+            Op::Hidden(_) => "Hide",
+            Op::Trash(_) => "Recover",
+            Op::Restore(_) => "Delete",
+            Op::AlbumAdd(..) => "Remove from Album",
+            Op::AlbumRemove(..) => "Add to Album",
+        }
+    }
+}
+
+/// Groups `(id, value)` pairs by value: one request per distinct value.
+pub fn group_by<V: Copy + PartialEq>(pairs: &[(String, V)]) -> Vec<(V, Vec<String>)> {
+    let mut out: Vec<(V, Vec<String>)> = Vec::new();
+    for (id, v) in pairs {
+        match out.iter_mut().find(|(k, _)| k == v) {
+            Some((_, ids)) => ids.push(id.clone()),
+            None => out.push((*v, vec![id.clone()])),
+        }
+    }
+    out
+}
+
+pub struct Toast {
+    pub text: String,
+    pub undo: bool,
+    pub at: Instant,
+}
+
+pub enum Sheet {
+    NewAlbum { input: Entity<TextInput>, ids: Vec<String>, _sub: Subscription },
+    Rename { album: i64, input: Entity<TextInput>, _sub: Subscription },
+    ConfirmDelete { album: i64 },
+    Picker { ids: Vec<String> },
+}
+
+#[derive(Default)]
+pub struct Organize {
+    pub albums: Vec<api::Album>,
+    pub members: HashMap<i64, Vec<String>>,
+    members_pending: HashSet<i64>,
+    pub dups: Option<Vec<Vec<String>>>,
+    pub undo: Vec<Op>,
+    pub redo: Vec<Op>,
+    pub toast: Option<Toast>,
+    pub sheet: Option<Sheet>,
+    /// The album a sidebar context menu was opened on.
+    pub menu_album: Option<i64>,
+    pub focus_next: Option<FocusHandle>,
+}
+
+const TOAST_FOR: Duration = Duration::from_secs(6);
+const UNDO_DEPTH: usize = 100;
+
+impl Photos {
+    pub fn album(&self, id: i64) -> Option<&api::Album> {
+        self.org.albums.iter().find(|a| a.id == id)
+    }
+
+    /// The title of what is shown.
+    pub fn place_name(&self) -> String {
+        match self.scope {
+            Scope::Album(id) => self.album(id).map(|a| a.name.clone()).unwrap_or_else(|| "Album".into()),
+            s => s.name().to_string(),
+        }
+    }
+
+    pub fn load_albums(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            if let Ok(a) = cx.background_executor().spawn(async { api::albums() }).await {
+                let _ = this.update(cx, |t, cx| {
+                    t.org.albums = a;
+                    if let Scope::Album(id) = t.scope {
+                        if t.album(id).is_none() {
+                            t.set_scope(Scope::Library, cx);
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn load_members(&mut self, id: i64, cx: &mut Context<Self>) {
+        if !self.org.members_pending.insert(id) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api::album_members(id) }).await;
+            let _ = this.update(cx, |t, cx| {
+                t.org.members_pending.remove(&id);
+                if let Ok(m) = res {
+                    t.org.members.insert(id, m);
+                    t.view_dirty = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn load_duplicates(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            if let Ok(g) = cx.background_executor().spawn(async { api::duplicates() }).await {
+                let _ = this.update(cx, |t, cx| {
+                    t.org.dups = Some(g);
+                    t.view_dirty = true;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Album rows of the change log: refresh the list and the members that changed.
+    pub fn album_changes(&mut self, rows: &[Value], cx: &mut Context<Self>) {
+        let mut touched = HashSet::new();
+        let mut any = false;
+        for r in rows {
+            let kind = r["kind"].as_str().unwrap_or("");
+            if matches!(kind, "album" | "album_delete" | "album_add" | "album_remove") {
+                any = true;
+                if let Some(a) = r["album_id"].as_i64() {
+                    touched.insert(a);
+                }
+            }
+        }
+        if !any {
+            return;
+        }
+        self.load_albums(cx);
+        for a in touched {
+            if self.org.members.remove(&a).is_some() || self.scope == Scope::Album(a) {
+                self.load_members(a, cx);
+            }
+        }
+        if self.scope == Scope::Duplicates {
+            self.load_duplicates(cx);
+        }
+    }
+
+    // ------------------------------------------------------------------ undo
+
+    pub fn record(&mut self, op: Op) {
+        self.org.undo.push(op);
+        if self.org.undo.len() > UNDO_DEPTH {
+            self.org.undo.remove(0);
+        }
+        self.org.redo.clear();
+    }
+
+    pub fn toast(&mut self, text: impl Into<String>, undo: bool, cx: &mut Context<Self>) {
+        self.org.toast = Some(Toast { text: text.into(), undo, at: Instant::now() });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TOAST_FOR + Duration::from_millis(50)).await;
+            let _ = this.update(cx, |t, cx| {
+                if t.org.toast.as_ref().is_some_and(|x| x.at.elapsed() >= TOAST_FOR) {
+                    t.org.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        let Some(op) = self.org.undo.pop() else { return };
+        let label = op.label();
+        let inv = self.apply_op(op, cx);
+        self.org.redo.push(inv);
+        self.toast(format!("Undid {label}"), false, cx);
+    }
+
+    pub fn redo(&mut self, cx: &mut Context<Self>) {
+        let Some(op) = self.org.redo.pop() else { return };
+        let inv = self.apply_op(op, cx);
+        self.org.undo.push(inv);
+        self.toast("Redone", false, cx);
+    }
+
+    /// Makes the change `op` describes (locally at once, then on the server) and returns the op
+    /// that takes it back.
+    pub fn apply_op(&mut self, op: Op, cx: &mut Context<Self>) -> Op {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+        let inv = match &op {
+            Op::Rating(p) => Op::Rating(p.iter().filter_map(|(id, _)| Some((id.clone(), self.lib.get(id)?.rating))).collect()),
+            Op::Favorite(p) => Op::Favorite(p.iter().filter_map(|(id, _)| Some((id.clone(), self.lib.get(id)?.favorite))).collect()),
+            Op::Hidden(p) => Op::Hidden(p.iter().filter_map(|(id, _)| Some((id.clone(), self.lib.get(id)?.hidden))).collect()),
+            Op::Trash(ids) => Op::Restore(ids.clone()),
+            Op::Restore(ids) => Op::Trash(ids.clone()),
+            Op::AlbumAdd(a, ids) => Op::AlbumRemove(*a, ids.clone()),
+            Op::AlbumRemove(a, ids) => Op::AlbumAdd(*a, ids.clone()),
+        };
+        // locally
+        let lib = &mut self.lib;
+        match &op {
+            Op::Rating(p) => p.iter().for_each(|(id, v)| lib.edit(id, |it| it.rating = *v)),
+            Op::Favorite(p) => p.iter().for_each(|(id, v)| lib.edit(id, |it| it.favorite = *v)),
+            Op::Hidden(p) => p.iter().for_each(|(id, v)| lib.edit(id, |it| it.hidden = *v)),
+            Op::Trash(ids) => ids.iter().for_each(|id| lib.edit(id, |it| it.deleted_at = Some(now))),
+            Op::Restore(ids) => ids.iter().for_each(|id| lib.edit(id, |it| it.deleted_at = None)),
+            Op::AlbumAdd(a, ids) => {
+                if let Some(m) = self.org.members.get_mut(a) {
+                    m.extend(ids.iter().filter(|id| !m.contains(id)).cloned().collect::<Vec<_>>());
+                }
+            }
+            Op::AlbumRemove(a, ids) => {
+                if let Some(m) = self.org.members.get_mut(a) {
+                    m.retain(|id| !ids.contains(id));
+                }
+            }
+        }
+        self.view_dirty = true;
+        self.cache_dirty = true;
+        cx.notify();
+        self.server(
+            move || match op {
+                Op::Rating(p) => group_by(&p).into_iter().try_for_each(|(v, ids)| api::set_rating(&ids, v)),
+                Op::Favorite(p) => group_by(&p).into_iter().try_for_each(|(v, ids)| api::set_flags(&ids, Some(v), None)),
+                Op::Hidden(p) => group_by(&p).into_iter().try_for_each(|(v, ids)| api::set_flags(&ids, None, Some(v))),
+                Op::Trash(ids) => api::trash(&ids, true).map(|_| ()),
+                Op::Restore(ids) => api::restore(&ids).map(|_| ()),
+                Op::AlbumAdd(a, ids) => api::album_add(a, &ids),
+                Op::AlbumRemove(a, ids) => api::album_remove(a, &ids),
+            },
+            cx,
+        );
+        inv
+    }
+
+    /// Runs a server call off the UI thread; a failure shows in the status bar.
+    pub fn server(&mut self, f: impl FnOnce() -> Result<(), api::ApiError> + Send + 'static, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = cx.background_executor().spawn(async move { f() }).await {
+                let _ = this.update(cx, |t, cx| {
+                    t.notice = Some(e.to_string());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    // ------------------------------------------------------------------ albums
+
+    /// Adds photos to an album (undoable); says so when that publishes them.
+    pub fn add_to_album(&mut self, album: i64, ids: Vec<String>, cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        let Some(a) = self.album(album).cloned() else { return };
+        let have: HashSet<&String> = self.org.members.get(&album).map(|m| m.iter().collect()).unwrap_or_default();
+        let new: Vec<String> = ids.into_iter().filter(|id| !have.contains(id)).collect();
+        if new.is_empty() {
+            self.toast(format!("Already in “{}”", a.name), false, cx);
+            return;
+        }
+        let n = new.len();
+        let inv = self.apply_op(Op::AlbumAdd(album, new), cx);
+        self.record(inv);
+        let what = if n == 1 { "1 photo".to_string() } else { format!("{n} photos") };
+        let text = if a.published > 0 {
+            format!("Added {what} to “{}” (its published gallery updates)", a.name)
+        } else {
+            format!("Added {what} to “{}”", a.name)
+        };
+        self.toast(text, true, cx);
+    }
+
+    pub fn remove_from_album(&mut self, album: i64, ids: Vec<String>, cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        let n = ids.len();
+        let inv = self.apply_op(Op::AlbumRemove(album, ids), cx);
+        self.record(inv);
+        self.sel.clear();
+        let name = self.album(album).map(|a| a.name.clone()).unwrap_or_default();
+        self.toast(format!("Removed {} from “{name}”", if n == 1 { "1 photo".into() } else { format!("{n} photos") }), true, cx);
+    }
+
+    fn unique_album_name(&self, base: &str) -> String {
+        let taken: HashSet<String> = self.org.albums.iter().map(|a| a.name.to_lowercase()).collect();
+        if !taken.contains(&base.to_lowercase()) {
+            return base.to_string();
+        }
+        (2..).map(|n| format!("{base} {n}")).find(|n| !taken.contains(&n.to_lowercase())).unwrap()
+    }
+
+    pub fn start_new_album(&mut self, cx: &mut Context<Self>) {
+        let ids = self.selected_ids();
+        let name = self.unique_album_name("New Album");
+        let input = cx.new(|cx| TextInput::new(name, "Album name", cx));
+        let sub = cx.subscribe(&input, |this, _, ev: &InputEvent, cx| match ev {
+            InputEvent::Submit => this.sheet_confirm(cx),
+            InputEvent::Cancel => this.close_sheet(cx),
+            InputEvent::Changed => {}
+        });
+        self.org.focus_next = Some(input.read(cx).focus_handle(cx));
+        self.org.sheet = Some(Sheet::NewAlbum { input, ids, _sub: sub });
+        cx.notify();
+    }
+
+    pub fn start_rename_album(&mut self, album: i64, cx: &mut Context<Self>) {
+        let Some(name) = self.album(album).map(|a| a.name.clone()) else { return };
+        let input = cx.new(|cx| TextInput::new(name, "Album name", cx));
+        let sub = cx.subscribe(&input, |this, _, ev: &InputEvent, cx| match ev {
+            InputEvent::Submit => this.sheet_confirm(cx),
+            InputEvent::Cancel => this.close_sheet(cx),
+            InputEvent::Changed => {}
+        });
+        self.org.focus_next = Some(input.read(cx).focus_handle(cx));
+        self.org.sheet = Some(Sheet::Rename { album, input, _sub: sub });
+        cx.notify();
+    }
+
+    pub fn close_sheet(&mut self, cx: &mut Context<Self>) {
+        if self.org.sheet.take().is_some() {
+            self.org.focus_next = Some(self.focus.clone());
+            cx.notify();
+        }
+    }
+
+    /// Enter / the sheet's main button.
+    pub fn sheet_confirm(&mut self, cx: &mut Context<Self>) {
+        let Some(sheet) = self.org.sheet.take() else { return };
+        self.org.focus_next = Some(self.focus.clone());
+        match sheet {
+            Sheet::NewAlbum { input, ids, .. } => {
+                let name = input.read(cx).text().trim().to_string();
+                if name.is_empty() {
+                    return;
+                }
+                cx.spawn(async move |this, cx| {
+                    let n2 = name.clone();
+                    let res = cx.background_executor().spawn(async move { api::create_album(&n2) }).await;
+                    let _ = this.update(cx, |t, cx| match res {
+                        Ok(a) => {
+                            let id = a.id;
+                            t.org.albums.push(a);
+                            t.org.albums.sort_by_key(|a| a.name.to_lowercase());
+                            t.org.members.insert(id, Vec::new());
+                            if !ids.is_empty() {
+                                let n = ids.len();
+                                t.apply_op(Op::AlbumAdd(id, ids), cx);
+                                t.toast(format!("New album “{name}” with {n} {}", if n == 1 { "photo" } else { "photos" }), false, cx);
+                            }
+                            t.set_scope(Scope::Album(id), cx);
+                        }
+                        Err(api::ApiError::Status(409, _)) => {
+                            t.notice = Some(format!("There is already an album called “{name}”."));
+                            cx.notify();
+                        }
+                        Err(e) => {
+                            t.notice = Some(e.to_string());
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+            Sheet::Rename { album, input, .. } => {
+                let name = input.read(cx).text().trim().to_string();
+                if name.is_empty() || self.album(album).is_some_and(|a| a.name == name) {
+                    return;
+                }
+                if let Some(a) = self.org.albums.iter_mut().find(|a| a.id == album) {
+                    a.name = name.clone();
+                }
+                cx.notify();
+                self.server(move || api::rename_album(album, &name), cx);
+            }
+            Sheet::ConfirmDelete { album } => {
+                self.org.albums.retain(|a| a.id != album);
+                self.org.members.remove(&album);
+                if self.scope == Scope::Album(album) {
+                    self.set_scope(Scope::Library, cx);
+                }
+                cx.spawn(async move |this, cx| {
+                    let res = cx.background_executor().spawn(async move { api::delete_album(album) }).await;
+                    let _ = this.update(cx, |t, cx| {
+                        match res {
+                            Ok(gone) if !gone.is_empty() => t.toast(format!("Album deleted; its gallery {} is offline", gone.join(", ")), false, cx),
+                            Ok(_) => t.toast("Album deleted (the photos stay in the library)", false, cx),
+                            Err(e) => {
+                                t.notice = Some(e.to_string());
+                                t.load_albums(cx);
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            Sheet::Picker { .. } => {}
+        }
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------ menus
+
+    pub fn tile_menu(&mut self, pos: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::*;
+        let Some(it) = self.item_at(pos).cloned() else { return };
+        if !self.sel.contains(&it.id) {
+            self.sel = HashSet::from([it.id.clone()]);
+            self.cursor = Some(pos);
+            self.anchor = Some(pos);
+        }
+        cx.notify();
+        let n = self.sel.len();
+        let ids = self.selected_ids();
+        let all_fav = ids.iter().all(|id| self.lib.get(id).is_some_and(|i| i.favorite));
+        let deleted = self.scope == Scope::Deleted;
+        let mut items = vec![
+            MenuItem::new("Open", Open).key("Enter").enabled(n == 1),
+            MenuItem::new("Get Info", ToggleInfo).key("I").enabled(n == 1),
+            MenuItem::new("Edit in Photoshopper", EditPhoto).key("E").enabled(n == 1 && !it.is_video()),
+            MenuItem::Separator,
+        ];
+        if deleted {
+            items.push(MenuItem::new("Recover", Restore).key("Ctrl+R"));
+        } else {
+            items.extend([
+                MenuItem::new(if all_fav { "Unfavourite" } else { "Favourite" }, Favorite).key("."),
+                MenuItem::new(if self.scope == Scope::Rejected { "Unreject" } else { "Reject" }, Reject).key("X"),
+                MenuItem::new(if self.scope == Scope::Hidden { "Unhide" } else { "Hide" }, Hide).key("Ctrl+L"),
+                MenuItem::Separator,
+                MenuItem::new("New Album with Selection…", NewAlbum).key("Ctrl+N"),
+                MenuItem::new("Add to Album…", AddToAlbum).key("Ctrl+Shift+A").enabled(!self.org.albums.is_empty()),
+            ]);
+            if matches!(self.scope, Scope::Album(_)) {
+                items.push(MenuItem::new("Remove from Album", RemoveFromAlbum).key("Delete"));
+            }
+        }
+        items.extend([MenuItem::Separator, MenuItem::new("Show in Files", ShowInFiles).enabled(n == 1)]);
+        if !deleted {
+            items.extend([MenuItem::Separator, MenuItem::new(if n == 1 { "Delete Photo" } else { "Delete Photos" }, Trash).key(if matches!(self.scope, Scope::Album(_)) { "Shift+Delete" } else { "Delete" })]);
+        }
+        lumen_ui::menu::open(window, at, items, cx);
+    }
+
+    pub fn album_menu(&mut self, album: i64, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.org.menu_album = Some(album);
+        let published = self.album(album).is_some_and(|a| a.published > 0);
+        let items = vec![
+            MenuItem::new("Rename Album…", crate::RenameAlbum),
+            MenuItem::new(if published { "Delete Album and Its Gallery…" } else { "Delete Album…" }, crate::DeleteAlbum),
+        ];
+        lumen_ui::menu::open(window, ev.position, items, cx);
+    }
+
+    // ------------------------------------------------------------------ drawing
+
+    pub fn toast_el(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let t = self.org.toast.as_ref()?;
+        let fade = (1.0 - (t.at.elapsed().as_secs_f32() - (TOAST_FOR.as_secs_f32() - 0.3)) / 0.3).clamp(0.0, 1.0);
+        Some(
+            div()
+                .absolute()
+                .bottom(px(16.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id("toast")
+                        .occlude()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .px(px(14.))
+                        .py(px(8.))
+                        .rounded_full()
+                        .bg(rgb(pal().popover_bg))
+                        .border_1()
+                        .border_color(rgba(pal().hairline))
+                        .shadow_lg()
+                        .opacity(fade)
+                        .text_size(px(13.))
+                        .child(t.text.clone())
+                        .when(t.undo && !self.org.undo.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .id("toast-undo")
+                                    .text_color(rgb(pal().accent))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .cursor_pointer()
+                                    .child("Undo")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.org.toast = None;
+                                        this.undo(cx);
+                                    })),
+                            )
+                        }),
+                )
+                .into_any_element(),
+        )
+    }
+
+    pub fn sheet_el(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let sheet = self.org.sheet.as_ref()?;
+        let (title, body, ok, danger): (String, gpui::AnyElement, &str, bool) = match sheet {
+            Sheet::NewAlbum { input, ids, .. } => (
+                "New Album".into(),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(input.clone())
+                    .when(!ids.is_empty(), |d| {
+                        d.child(div().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(format!("With the {} selected {}.", ids.len(), if ids.len() == 1 { "photo" } else { "photos" })))
+                    })
+                    .into_any_element(),
+                "Create",
+                false,
+            ),
+            Sheet::Rename { input, .. } => ("Rename Album".into(), input.clone().into_any_element(), "Rename", false),
+            Sheet::ConfirmDelete { album } => {
+                let a = self.album(*album);
+                let name = a.map(|a| a.name.clone()).unwrap_or_default();
+                let text = if a.is_some_and(|a| a.published > 0) {
+                    "Its published gallery goes offline too (the link stops working). The photos stay in the library."
+                } else {
+                    "The photos stay in the library."
+                };
+                (format!("Delete “{name}”?"), div().text_size(px(13.)).text_color(rgb(pal().text_dim)).child(text).into_any_element(), "Delete", true)
+            }
+            Sheet::Picker { ids } => {
+                let n = ids.len();
+                let list = div().id("picker").flex().flex_col().max_h(px(320.)).overflow_y_scroll().children(self.org.albums.iter().enumerate().map(|(i, a)| {
+                    let id = a.id;
+                    div()
+                        .id(("pick", i))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgba(pal().hover)))
+                        .child(symbol("folder", 15., pal().accent))
+                        .child(div().flex_1().truncate().text_size(px(13.)).child(a.name.clone()))
+                        .when(a.published > 0, |d| d.child(div().text_size(px(11.)).text_color(rgb(pal().text_dim)).child("published")))
+                        .child(div().text_size(px(11.)).text_color(rgb(pal().text_dim)).child(a.count.to_string()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(Sheet::Picker { ids }) = this.org.sheet.take() {
+                                this.org.focus_next = Some(this.focus.clone());
+                                this.add_to_album(id, ids, cx);
+                            }
+                        }))
+                }));
+                (format!("Add {n} {} to an Album", if n == 1 { "Photo" } else { "Photos" }), list.into_any_element(), "", false)
+            }
+        };
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(rgba(0x00000055))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_sheet(cx)))
+                .child(
+                    div()
+                        .id("sheet")
+                        .w(px(380.))
+                        .p(px(18.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(14.))
+                        .rounded(px(14.))
+                        .bg(rgb(pal().popover_bg))
+                        .border_1()
+                        .border_color(rgba(pal().hairline))
+                        .shadow_lg()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(div().text_size(px(15.)).font_weight(gpui::FontWeight::BOLD).child(title))
+                        .child(body)
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap(px(8.))
+                                .child(button("sheet-cancel", None, "Cancel").on_click(cx.listener(|this, _, _, cx| this.close_sheet(cx))))
+                                .when(!ok.is_empty(), |d| {
+                                    let b = button_prominent("sheet-ok", None, ok.to_string());
+                                    let b = if danger { b.bg(rgb(pal().danger)) } else { b };
+                                    d.child(b.on_click(cx.listener(|this, _, _, cx| this.sheet_confirm(cx))))
+                                }),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+// ---------------------------------------------------------------------- drag
+
+/// Photos being dragged: onto a sidebar album, or out of the window (other apps get the
+/// files; RAWs are left out, few apps read them).
+pub struct Dragged {
+    pub source: WeakEntity<Photos>,
+    pub pos: usize,
+    pub ids: RefCell<Vec<String>>,
+    paths: RefCell<Vec<PathBuf>>,
+}
+
+impl Dragged {
+    pub fn new(source: WeakEntity<Photos>, pos: usize) -> Dragged {
+        Dragged { source, pos, ids: RefCell::new(Vec::new()), paths: RefCell::new(Vec::new()) }
+    }
+
+    pub fn start(&self, _: Point<Pixels>, _: &mut Window, cx: &mut App) -> Entity<DragPreview> {
+        let (ids, paths) = self
+            .source
+            .upgrade()
+            .map(|p| {
+                let p = p.read(cx);
+                let Some(it) = p.item_at(self.pos) else { return (Vec::new(), Vec::new()) };
+                let ids = if p.sel.contains(&it.id) { p.selected_ids() } else { vec![it.id.clone()] };
+                let paths = ids
+                    .iter()
+                    .filter_map(|id| p.lib.get(id))
+                    .filter(|i| i.kind != "raw")
+                    .filter_map(|i| i.path.as_ref().map(PathBuf::from))
+                    .filter(|p| p.exists())
+                    .collect();
+                (ids, paths)
+            })
+            .unwrap_or_default();
+        let label = if ids.len() == 1 { "1 photo".to_string() } else { format!("{} photos", ids.len()) };
+        *self.ids.borrow_mut() = ids;
+        *self.paths.borrow_mut() = paths;
+        cx.new(|_| DragPreview { label })
+    }
+
+    pub fn external(&self) -> Option<ExternalDragPayload> {
+        let paths = self.paths.borrow();
+        (!paths.is_empty()).then(|| ExternalDragPayload::Files(FileDragPaths::new(paths.iter().map(|p| (p.clone(), false)))))
+    }
+}
+
+pub struct DragPreview {
+    label: String,
+}
+
+impl Render for DragPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(5.))
+            .rounded_full()
+            .bg(rgba(pal().menu_solid))
+            .border_1()
+            .border_color(rgba(pal().hairline))
+            .shadow_md()
+            .font_family(FONT)
+            .text_size(px(12.))
+            .text_color(rgb(pal().text))
+            .child(symbol("view-grid", 13., pal().accent))
+            .child(self.label.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn grouping() {
+        let g = group_by(&[("a".to_string(), 3), ("b".to_string(), 0), ("c".to_string(), 3)]);
+        assert_eq!(g, vec![(3, vec!["a".to_string(), "c".to_string()]), (0, vec!["b".to_string()])]);
+    }
+}

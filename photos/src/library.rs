@@ -111,6 +111,10 @@ pub enum Scope {
     Rejected,
     Hidden,
     Deleted,
+    /// Exact copies (same content), grouped.
+    Duplicates,
+    /// A Photoshopper album (can feed a published gallery).
+    Album(i64),
 }
 
 impl Scope {
@@ -136,6 +140,8 @@ impl Scope {
             Scope::Rejected => "Rejected",
             Scope::Hidden => "Hidden",
             Scope::Deleted => "Recently Deleted",
+            Scope::Duplicates => "Duplicates",
+            Scope::Album(_) => "Album",
         }
     }
     pub fn symbol(self) -> &'static str {
@@ -149,6 +155,8 @@ impl Scope {
             Scope::Rejected => "window-close",
             Scope::Hidden => "view-more",
             Scope::Deleted => "user-trash",
+            Scope::Duplicates => "edit-find",
+            Scope::Album(_) => "folder",
         }
     }
 }
@@ -174,6 +182,10 @@ impl Source {
 
 impl Scope {
     pub fn admits(self, it: &Item) -> bool {
+        // Membership collections: everything still in the library (shown with its marks).
+        if matches!(self, Scope::Album(_) | Scope::Duplicates) {
+            return it.deleted_at.is_none() && (it.pair_id.is_none() || self == Scope::Duplicates) && (!it.hidden || self == Scope::Duplicates);
+        }
         if self == Scope::Deleted {
             return it.deleted_at.is_some();
         }
@@ -254,8 +266,31 @@ impl Library {
             .collect()
     }
 
+    /// The members of an album (library order: newest first) or of duplicate groups
+    /// (`keep_order`: as given, so copies sit together).
+    pub fn view_members(&self, scope: Scope, members: &[String], keep_order: bool, source: Source) -> Vec<usize> {
+        let ok = |i: &usize| {
+            let it = &self.items[*i];
+            scope.admits(it) && source.admits(it)
+        };
+        if keep_order {
+            return members.iter().filter_map(|id| self.index.get(id).copied()).filter(ok).collect();
+        }
+        let mut v: Vec<usize> = members.iter().filter_map(|id| self.index.get(id).copied()).filter(ok).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
     pub fn count(&self, scope: Scope, source: Source) -> usize {
         self.items.iter().filter(|it| scope.admits(it) && (scope == Scope::Deleted || source.admits(it))).count()
+    }
+
+    /// Changes one item in place (a local echo of a write).
+    pub fn edit(&mut self, id: &str, f: impl FnOnce(&mut Item)) {
+        if let Some(it) = self.get_mut(id) {
+            f(it);
+        }
     }
 
     /// Adds or replaces items (a fetch after photo_add / update), keeping the order.

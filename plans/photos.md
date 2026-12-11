@@ -215,6 +215,19 @@ Not verified: real pinch/scroll gestures, Show in Files, Edit deep link on the l
 - [ ] Compare (select 2–4, `C`): side by side, linked zoom/pan.
 
 ### A3 Organise
+
+**Status 2026-12-11: part 1 built** (`photos/src/organize.rs`), headless-verified on the scratch
+library: Albums in the sidebar (P3K albums, counts, published marker), open, Ctrl+N / + new album
+from the selection (sheet), rename and delete from the album's context menu (delete of a published
+album says its gallery goes offline), drag photos onto a sidebar album, Add to Album… picker,
+Delete in an album = remove from album (Shift+Delete deletes), Duplicates collection (exact,
+grouped "N copies"), tile context menu, undo/redo (Ctrl+Z / Ctrl+Shift+Z, Ctrl+Y) for ratings,
+favourite, hide, delete, recover and album membership, toasts with Undo, dragging photos out of
+the window hands other apps the original files (RAWs left out). Root key context switches to
+`PhotosSheet` while a sheet is open so letter shortcuts never fire while typing.
+Still to do: Recent Days, Recently Imported (needs an imports endpoint with photo ids), smart
+albums (server table), album folders + reorder, Hidden behind auth, rotate `[` `]`, cull mode +
+burst stacks, duplicate merge, copy/paste adjustments.
 - [ ] Sidebar (Tahoe Photos): Library · Collections (Recent Days, Favourites, Recently
       Imported (by import batch), Screenshots, Videos, RAW, Edited, Rejected, Duplicates,
       Hidden (auth: password/PAM like lumen-lock), Recently Deleted) · Albums · Smart Albums ·

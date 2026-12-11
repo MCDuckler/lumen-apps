@@ -4,7 +4,7 @@
 use crate::{
     layout::{Arrange, Rect, RowKind},
     library::{self, Scope, Source},
-    Level, Photos, Status,
+    organize, Level, Photos, Status,
 };
 use gpui::{
     canvas, div, img, prelude::*, px, rgb, rgba, AnyElement, Bounds, Context, DispatchPhase, MouseButton, ObjectFit,
@@ -35,8 +35,9 @@ fn lerp(a: Rect, b: Rect, t: f32) -> Rect {
 impl Photos {
     fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let row = |s: Scope, cx: &mut Context<Self>| {
-            let n = self.lib.count(s, self.source);
-            chrome::sidebar_item(("scope", s as usize), s.symbol(), s.name(), self.scope == s)
+            let n = if s == Scope::Duplicates { self.org.dups.as_ref().map_or(0, |g| g.len()) } else { self.lib.count(s, self.source) };
+            let idx = Scope::ALL.iter().position(|x| *x == s).unwrap_or(99);
+            chrome::sidebar_item(("scope", idx), s.symbol(), s.name(), self.scope == s)
                 .child(div().flex_none().text_size(px(11.)).text_color(rgb(pal().text_dim)).child(if n > 0 { group(n) } else { String::new() }))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_scope(s, cx)))
         };
@@ -47,7 +48,44 @@ impl Photos {
                 .child(chrome::sidebar_section("Collections", false))
                 .children([Scope::Favorites, Scope::Videos, Scope::Screenshots, Scope::Raw, Scope::Edited, Scope::Rejected].map(|s| row(s, cx)))
                 .child(chrome::sidebar_section("Other", false))
-                .children([Scope::Hidden, Scope::Deleted].map(|s| row(s, cx))),
+                .child(row(Scope::Duplicates, cx))
+                .children([Scope::Hidden, Scope::Deleted].map(|s| row(s, cx)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .child(chrome::sidebar_section("Albums", false).flex_1())
+                        .child(
+                            div()
+                                .id("new-album")
+                                .mt(px(10.))
+                                .mr(px(14.))
+                                .size(px(20.))
+                                .rounded(px(5.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgba(pal().hover)))
+                                .child(symbol("list-add", 13., pal().text_dim))
+                                .tooltip(lumen_ui::controls::tip("New Album (Ctrl+N)"))
+                                .on_click(cx.listener(|this, _, _, cx| this.start_new_album(cx))),
+                        ),
+                )
+                .children(self.org.albums.iter().enumerate().map(|(i, a)| {
+                    let id = a.id;
+                    let current = self.scope == Scope::Album(id);
+                    chrome::sidebar_item(("album", i), "folder", a.name.clone(), current)
+                        .when(a.published > 0, |d| d.child(div().flex_none().child(symbol("emblem-shared", 12., pal().text_dim))))
+                        .child(div().flex_none().text_size(px(11.)).text_color(rgb(pal().text_dim)).child(if a.count > 0 { group(a.count) } else { String::new() }))
+                        .drag_over::<organize::Dragged>(|s, _, _, _| s.bg(rgba(pal().accent_drop)))
+                        .on_drop(cx.listener(move |this, d: &organize::Dragged, _, cx| {
+                            let ids = d.ids.borrow().clone();
+                            this.add_to_album(id, ids, cx);
+                        }))
+                        .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev, w, cx| this.album_menu(id, ev, w, cx)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_scope(Scope::Album(id), cx)))
+                })),
         )
     }
 
@@ -68,7 +106,7 @@ impl Photos {
                     .flex()
                     .flex_col()
                     .min_w_0()
-                    .child(chrome::title(self.scope.name()))
+                    .child(chrome::title(self.place_name()))
                     .child(div().text_size(px(11.)).text_color(rgb(pal().text_dim)).truncate().child(self.subtitle())),
             )
             .child(div().flex_1());
@@ -190,7 +228,13 @@ impl Photos {
                 RowKind::Header(si) => {
                     let s = &self.layout.sections[si];
                     let months = self.tile < crate::MONTH_SECTIONS_BELOW;
-                    let title = if months { library::month_title(&s.key) } else { library::day_title(&s.key, today) };
+                    let title = if s.key.starts_with("dup:") {
+                        format!("{} copies", s.len)
+                    } else if months {
+                        library::month_title(&s.key)
+                    } else {
+                        library::day_title(&s.key, today)
+                    };
                     children.push(
                         div()
                             .absolute()
@@ -367,16 +411,12 @@ impl Photos {
                     cx.stop_propagation();
                     this.click(pos, ev, cx);
                 }))
-                .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
-                    // Right-click selects what it is on (the context menu is A3).
-                    if let Some(id) = this.item_at(pos).map(|i| i.id.clone()) {
-                        if !this.sel.contains(&id) {
-                            this.sel = std::collections::HashSet::from([id]);
-                            this.cursor = Some(pos);
-                            cx.notify();
-                        }
-                    }
+                .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    this.tile_menu(pos, ev.position, w, cx);
                 }))
+                .on_drag(organize::Dragged::new(cx.weak_entity(), pos), |d, at, w, cx| d.start(at, w, cx))
+                .external_drag_payload(|d: &organize::Dragged, _, _| d.external())
                 .into_any_element(),
         )
     }
@@ -512,12 +552,17 @@ impl Render for Photos {
             _ => self.grid(window, cx),
         };
         let viewer = self.viewer_el(window, cx);
+        let toast = self.toast_el(cx);
+        let sheet = self.sheet_el(cx);
+        if let Some(f) = self.org.focus_next.take() {
+            window.focus(&f, cx);
+        }
         self.thumbs.end_frame();
         for old in self.thumbs.evict() {
             cx.drop_image(old, Some(window));
         }
         chrome::window_root()
-            .key_context("Photos")
+            .key_context(if self.org.sheet.is_some() { "PhotosSheet" } else { "Photos" })
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_select_all))
             .on_action(cx.listener(Self::on_deselect))
@@ -548,6 +593,17 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_restore))
             .on_action(cx.listener(Self::on_open))
             .on_action(cx.listener(Self::on_close))
+            .on_action(cx.listener(Self::on_trash_force))
+            .on_action(cx.listener(Self::on_new_album))
+            .on_action(cx.listener(Self::on_add_to_album))
+            .on_action(cx.listener(Self::on_remove_from_album))
+            .on_action(cx.listener(Self::on_rename_album))
+            .on_action(cx.listener(Self::on_delete_album))
+            .on_action(cx.listener(Self::on_undo))
+            .on_action(cx.listener(Self::on_redo))
+            .on_action(cx.listener(Self::on_show_in_files))
+            .on_action(cx.listener(Self::on_sheet_confirm))
+            .on_action(cx.listener(Self::on_sheet_cancel))
             .on_action(cx.listener(Self::on_toggle_zoom))
             .on_action(cx.listener(Self::on_toggle_info))
             .on_action(cx.listener(Self::on_edit))
@@ -562,9 +618,12 @@ impl Render for Photos {
                             .min_h_0()
                             .child(content)
                             .child(chrome::scroll_edge().child(self.toolbar(window, cx)).child(chrome::scroll_edge_fade()))
-                            .children(viewer),
+                            .children(viewer)
+                            .children(toast),
                     )
                     .child(chrome::status_bar().child(div().flex_1().truncate().child(self.status_line()))),
             )
+            .relative()
+            .children(sheet)
     }
 }

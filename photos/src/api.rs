@@ -205,6 +205,73 @@ pub fn restore(ids: &[String]) -> Result<usize> {
     Ok(post_json("/api/photos/restore", &json!({"photo_ids": ids}))?["failed"].as_object().map_or(0, |m| m.len()))
 }
 
+// ---------------------------------------------------------------- albums
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Album {
+    pub id: i64,
+    pub name: String,
+    #[serde(default)]
+    pub count: usize,
+    /// Galleries fed by it (>0: adding photos publishes them, deleting it takes the gallery down).
+    #[serde(default)]
+    pub published: i64,
+}
+
+fn send_json(method: &str, path: &str, body: &Value) -> Result<Value> {
+    let url = format!("{}{path}", base());
+    let r = match method {
+        "PATCH" => agent().patch(url).header("X-Client-Id", client_id()).send_json(body),
+        "DELETE" => agent().delete(url).header("X-Client-Id", client_id()).force_send_body().send_json(body),
+        _ => agent().post(url).header("X-Client-Id", client_id()).send_json(body),
+    }
+    .map_err(|e| ApiError::Offline(e.to_string()))?;
+    check(r)?.body_mut().read_json().map_err(|e| ApiError::Bad(e.to_string()))
+}
+
+pub fn albums() -> Result<Vec<Album>> {
+    serde_json::from_value(get_json("/api/albums")?["items"].clone()).map_err(|e| ApiError::Bad(e.to_string()))
+}
+
+pub fn album_members(id: i64) -> Result<Vec<String>> {
+    serde_json::from_value(get_json(&format!("/api/albums/{id}"))?["members"].clone()).map_err(|e| ApiError::Bad(e.to_string()))
+}
+
+pub fn create_album(name: &str) -> Result<Album> {
+    serde_json::from_value(send_json("POST", "/api/albums", &json!({"name": name}))?).map_err(|e| ApiError::Bad(e.to_string()))
+}
+
+pub fn rename_album(id: i64, name: &str) -> Result<()> {
+    send_json("PATCH", &format!("/api/albums/{id}"), &json!({"name": name})).map(|_| ())
+}
+
+/// Deletes the album (and takes its galleries offline, server-side). Returns their slugs.
+pub fn delete_album(id: i64) -> Result<Vec<String>> {
+    let url = format!("{}/api/albums/{id}", base());
+    let r = agent().delete(url).header("X-Client-Id", client_id()).call().map_err(|e| ApiError::Offline(e.to_string()))?;
+    let v: Value = check(r)?.body_mut().read_json().map_err(|e| ApiError::Bad(e.to_string()))?;
+    Ok(v["unpublished"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect())
+}
+
+pub fn album_add(id: i64, ids: &[String]) -> Result<()> {
+    send_json("POST", &format!("/api/albums/{id}/members"), &json!({"photo_ids": ids})).map(|_| ())
+}
+
+pub fn album_remove(id: i64, ids: &[String]) -> Result<()> {
+    send_json("DELETE", &format!("/api/albums/{id}/members"), &json!({"photo_ids": ids})).map(|_| ())
+}
+
+/// Groups of exact copies, largest first.
+pub fn duplicates() -> Result<Vec<Vec<String>>> {
+    let v = get_json("/api/library/duplicates?limit=2000")?;
+    Ok(v["groups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|g| g["photo_ids"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect())
+        .collect())
+}
+
 // ---------------------------------------------------------------- thumbnails
 
 /// Cached thumbnails for `ids` in one request: (id, WebP bytes or empty = not on disk yet).

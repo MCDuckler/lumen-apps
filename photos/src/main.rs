@@ -5,6 +5,7 @@
 mod api;
 mod layout;
 mod library;
+mod organize;
 mod settings;
 mod thumbs;
 mod view;
@@ -21,7 +22,9 @@ actions!(
     [
         SelectAll, Deselect, Up, Down, Left, Right, SelectUp, SelectDown, SelectLeft, SelectRight, ZoomIn,
         ZoomOut, LevelYears, LevelMonths, LevelAll, ToggleArrange, Favorite, Hide, Reject, Rate0, Rate1, Rate2,
-        Rate3, Rate4, Rate5, Trash, Restore, Open, Close, Quit, ToggleZoom, ToggleInfo, EditPhoto
+        Rate3, Rate4, Rate5, Trash, Restore, Open, Close, Quit, ToggleZoom, ToggleInfo, EditPhoto, NewAlbum,
+        AddToAlbum, RemoveFromAlbum, RenameAlbum, DeleteAlbum, Undo, Redo, ShowInFiles, TrashForce, SheetConfirm,
+        SheetCancel
     ]
 );
 
@@ -104,6 +107,9 @@ pub struct Photos {
     /// The info pane was open last time (the next photo opens with it).
     pub viewer_info: bool,
     pub previews: viewer::Previews,
+    pub org: organize::Organize,
+    /// Section keys per position when the view has its own grouping (duplicates).
+    pub group_keys: Option<Vec<String>>,
     tx: futures::channel::mpsc::UnboundedSender<Msg>,
 }
 
@@ -148,6 +154,8 @@ impl Photos {
             viewer: None,
             viewer_info: false,
             previews: Default::default(),
+            org: Default::default(),
+            group_keys: None,
             tx,
         };
         // Messages from the workers and the event stream, applied on the UI thread.
@@ -237,7 +245,11 @@ impl Photos {
                     }
                 }
             }
-            let since = this.update(cx, |t, _| t.lib.head).unwrap_or(0);
+            let since = this.update(cx, |t, cx| {
+                t.load_albums(cx);
+                t.lib.head
+            })
+            .unwrap_or(0);
             api::listen(since, move |ev| tx.unbounded_send(Msg::Event(ev)).is_ok());
         })
         .detach();
@@ -330,6 +342,7 @@ impl Photos {
         if rows.is_empty() {
             return;
         }
+        self.album_changes(&rows, cx);
         let follow = self.lib.apply(&rows);
         self.view_dirty = true;
         self.cache_dirty = true;
@@ -359,7 +372,19 @@ impl Photos {
             return;
         }
         self.view_dirty = false;
-        self.view = self.lib.view(self.scope, self.source);
+        self.group_keys = None;
+        self.view = match self.scope {
+            Scope::Album(id) => self.org.members.get(&id).map(|m| self.lib.view_members(self.scope, m, false, self.source)).unwrap_or_default(),
+            Scope::Duplicates => {
+                let groups = self.org.dups.clone().unwrap_or_default();
+                let flat: Vec<String> = groups.iter().flatten().cloned().collect();
+                let v = self.lib.view_members(self.scope, &flat, true, Source::All);
+                let group_of: HashMap<&str, usize> = groups.iter().enumerate().flat_map(|(g, ids)| ids.iter().map(move |id| (id.as_str(), g))).collect();
+                self.group_keys = Some(v.iter().map(|&i| format!("dup:{}", group_of.get(self.lib.items[i].id.as_str()).copied().unwrap_or(0))).collect());
+                v
+            }
+            s => self.lib.view(s, self.source),
+        };
         self.view_gen += 1;
         let shown: HashSet<&str> = self.view.iter().map(|&i| self.lib.items[i].id.as_str()).collect();
         self.sel.retain(|id| shown.contains(id.as_str()));
@@ -421,15 +446,19 @@ impl Photos {
         self.layout = match self.level {
             Level::All => {
                 let aspects: Vec<f32> = self.view.iter().map(|&i| self.lib.items[i].aspect()).collect();
-                let months = self.tile < MONTH_SECTIONS_BELOW;
-                let secs = layout::sections_by(self.view.iter().map(|&i| {
+                let months = self.tile < MONTH_SECTIONS_BELOW && self.group_keys.is_none();
+                let secs = if let Some(keys) = &self.group_keys {
+                    layout::sections_by(keys.iter().map(|k| k.as_str()))
+                } else {
+                    layout::sections_by(self.view.iter().map(|&i| {
                     let it = &self.lib.items[i];
                     if months {
                         it.month_key()
                     } else {
                         it.day_key()
                     }
-                }));
+                    }))
+                };
                 let p = layout::Params { header_h: if months { 40.0 } else { 44.0 }, ..base };
                 layout::build(&aspects, secs, self.arrange, p)
             }
@@ -580,6 +609,11 @@ impl Photos {
         }
         self.scope = s;
         self.viewer = None;
+        match s {
+            Scope::Album(id) if !self.org.members.contains_key(&id) => self.load_members(id, cx),
+            Scope::Duplicates => self.load_duplicates(cx),
+            _ => {}
+        }
         self.sel.clear();
         self.cursor = None;
         self.view_dirty = true;
@@ -733,6 +767,10 @@ impl Photos {
     }
 
     pub fn rate(&mut self, r: i32, cx: &mut Context<Self>) {
+        let old: Vec<(String, i32)> = self.selected_ids().into_iter().filter_map(|id| Some((id.clone(), self.lib.get(&id)?.rating))).collect();
+        if !old.is_empty() {
+            self.record(organize::Op::Rating(old));
+        }
         self.write(move |it| it.rating = r, move |ids| api::set_rating(&ids, r), cx);
     }
 
@@ -741,11 +779,23 @@ impl Photos {
         let ids = self.selected_ids();
         let all = !ids.is_empty() && ids.iter().all(|id| self.lib.get(id).is_some_and(|i| i.favorite));
         let to = !all;
+        let old: Vec<(String, bool)> = ids.iter().filter_map(|id| Some((id.clone(), self.lib.get(id)?.favorite))).collect();
+        if !old.is_empty() {
+            self.record(organize::Op::Favorite(old));
+        }
         self.write(move |it| it.favorite = to, move |ids| api::set_flags(&ids, Some(to), None), cx);
     }
 
     fn on_hide(&mut self, _: &Hide, _: &mut Window, cx: &mut Context<Self>) {
         let to = self.scope != Scope::Hidden;
+        let old: Vec<(String, bool)> = self.selected_ids().into_iter().filter_map(|id| Some((id.clone(), self.lib.get(&id)?.hidden))).collect();
+        if !old.is_empty() {
+            let n = old.len();
+            self.record(organize::Op::Hidden(old));
+            if to {
+                self.toast(format!("Hid {}", if n == 1 { "1 photo".to_string() } else { format!("{n} photos") }), true, cx);
+            }
+        }
         self.write(move |it| it.hidden = to, move |ids| api::set_flags(&ids, None, Some(to)), cx);
     }
 
@@ -754,7 +804,16 @@ impl Photos {
         self.rate(to, cx);
     }
 
-    fn on_trash(&mut self, _: &Trash, _: &mut Window, cx: &mut Context<Self>) {
+    /// Delete: in an album it takes the photos out of the album (Shift+Delete deletes them).
+    fn on_trash(&mut self, _: &Trash, w: &mut Window, cx: &mut Context<Self>) {
+        if let Scope::Album(a) = self.scope {
+            let ids = self.selected_ids();
+            return self.remove_from_album(a, ids, cx);
+        }
+        self.on_trash_force(&TrashForce, w, cx)
+    }
+
+    fn on_trash_force(&mut self, _: &TrashForce, _: &mut Window, cx: &mut Context<Self>) {
         if self.scope == Scope::Deleted {
             return;
         }
@@ -772,6 +831,9 @@ impl Photos {
                     Ok(api::TrashResult::Done { failed }) => {
                         t.notice = (failed > 0).then(|| format!("{failed} couldn't be moved to the trash"));
                         t.sel.clear();
+                        let n = ids.len();
+                        t.record(organize::Op::Restore(ids));
+                        t.toast(format!("Moved {} to Recently Deleted", if n == 1 { "1 photo".to_string() } else { format!("{n} photos") }), true, cx);
                     }
                     Ok(api::TrashResult::Published(p)) => {
                         t.notice = Some(format!(
@@ -792,6 +854,12 @@ impl Photos {
     fn on_restore(&mut self, _: &Restore, _: &mut Window, cx: &mut Context<Self>) {
         if self.scope != Scope::Deleted {
             return;
+        }
+        let ids = self.selected_ids();
+        if !ids.is_empty() {
+            let n = ids.len();
+            self.record(organize::Op::Trash(ids));
+            self.toast(format!("Recovered {}", if n == 1 { "1 photo".to_string() } else { format!("{n} photos") }), true, cx);
         }
         self.write(
             |it| it.deleted_at = None,
@@ -916,6 +984,61 @@ impl Photos {
         let a = if self.arrange == Arrange::Square { Arrange::Justified } else { Arrange::Square };
         self.set_arrange(a, cx)
     }
+    fn on_new_album(&mut self, _: &NewAlbum, _: &mut Window, cx: &mut Context<Self>) {
+        self.start_new_album(cx)
+    }
+    fn on_add_to_album(&mut self, _: &AddToAlbum, _: &mut Window, cx: &mut Context<Self>) {
+        let ids = self.selected_ids();
+        if !ids.is_empty() && !self.org.albums.is_empty() {
+            self.org.sheet = Some(organize::Sheet::Picker { ids });
+            cx.notify();
+        }
+    }
+    fn on_remove_from_album(&mut self, _: &RemoveFromAlbum, _: &mut Window, cx: &mut Context<Self>) {
+        if let Scope::Album(a) = self.scope {
+            let ids = self.selected_ids();
+            self.remove_from_album(a, ids, cx);
+        }
+    }
+    fn on_rename_album(&mut self, _: &RenameAlbum, _: &mut Window, cx: &mut Context<Self>) {
+        let a = self.org.menu_album.take().or(match self.scope {
+            Scope::Album(a) => Some(a),
+            _ => None,
+        });
+        if let Some(a) = a {
+            self.start_rename_album(a, cx);
+        }
+    }
+    fn on_delete_album(&mut self, _: &DeleteAlbum, _: &mut Window, cx: &mut Context<Self>) {
+        let a = self.org.menu_album.take().or(match self.scope {
+            Scope::Album(a) => Some(a),
+            _ => None,
+        });
+        if let Some(album) = a {
+            self.org.sheet = Some(organize::Sheet::ConfirmDelete { album });
+            cx.notify();
+        }
+    }
+    fn on_undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        self.undo(cx)
+    }
+    fn on_redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        self.redo(cx)
+    }
+    fn on_show_in_files(&mut self, _: &ShowInFiles, _: &mut Window, _: &mut Context<Self>) {
+        let id = self.viewer.as_ref().map(|v| v.id.clone()).or_else(|| self.selected_ids().into_iter().next());
+        if let Some(dir) = id.and_then(|id| self.lib.get(&id)?.path.clone()).and_then(|p| std::path::Path::new(&p).parent().map(|d| d.to_path_buf())) {
+            let bin = dirs::home_dir().map(|h| h.join(".local/bin/lumen-files")).filter(|p| p.exists());
+            let _ = std::process::Command::new(bin.as_deref().unwrap_or("lumen-files".as_ref())).arg(dir).spawn();
+        }
+    }
+    fn on_sheet_confirm(&mut self, _: &SheetConfirm, _: &mut Window, cx: &mut Context<Self>) {
+        self.sheet_confirm(cx)
+    }
+    fn on_sheet_cancel(&mut self, _: &SheetCancel, _: &mut Window, cx: &mut Context<Self>) {
+        self.close_sheet(cx)
+    }
+
     fn on_open(&mut self, _: &Open, _: &mut Window, cx: &mut Context<Self>) {
         if self.viewer_open() {
             return self.close_viewer(cx);
@@ -968,6 +1091,14 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("4", Rate4, c),
         KeyBinding::new("5", Rate5, c),
         KeyBinding::new("delete", Trash, c),
+        KeyBinding::new("shift-delete", TrashForce, c),
+        KeyBinding::new("ctrl-n", NewAlbum, c),
+        KeyBinding::new("ctrl-shift-a", AddToAlbum, c),
+        KeyBinding::new("ctrl-z", Undo, c),
+        KeyBinding::new("ctrl-shift-z", Redo, c),
+        KeyBinding::new("ctrl-y", Redo, c),
+        KeyBinding::new("enter", SheetConfirm, Some("PhotosSheet")),
+        KeyBinding::new("escape", SheetCancel, Some("PhotosSheet")),
         KeyBinding::new("ctrl-backspace", Trash, c),
         KeyBinding::new("ctrl-r", Restore, c),
         KeyBinding::new("enter", Open, c),
