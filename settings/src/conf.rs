@@ -103,6 +103,9 @@ impl Conf {
 
     /// Sets `key` (in place where it was, else at the end) and writes the file.
     pub fn set(&mut self, key: &str, value: &str) {
+        // Start from the file as it is now: the Control Center or a hand edit may have changed
+        // another key since this snapshot, and writing the old snapshot would undo that.
+        self.refresh();
         let line = format!("{key} = {value}");
         let mut found = false;
         for l in self.lines.iter_mut() {
@@ -138,8 +141,16 @@ impl Conf {
     }
 
     pub fn remove(&mut self, key: &str) {
+        self.refresh();
         self.lines.retain(|l| !l.trim().split_once('=').is_some_and(|(k, _)| k.trim() == key));
         self.save();
+    }
+
+    /// Re-reads the file if it changed on disk (keeps the snapshot when it is missing).
+    fn refresh(&mut self) {
+        if self.stale() && path().exists() {
+            *self = Conf::load();
+        }
     }
 
     fn save(&mut self) {
@@ -149,7 +160,8 @@ impl Conf {
         }
         let p = path();
         let _ = std::fs::create_dir_all(dir());
-        let tmp = p.with_extension("conf.tmp");
+        // Own temporary name: the Control Center writes the same file.
+        let tmp = p.with_extension(format!("conf.{}.tmp", std::process::id()));
         if std::fs::write(&tmp, self.lines.join("\n") + "\n").is_ok() && std::fs::rename(&tmp, &p).is_ok() {
             self.mtime = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
         }
@@ -254,5 +266,21 @@ mod tests {
         assert_eq!(c.num("frost", 3), 4);
         assert!(!c.flag("tap_to_click", true));
         assert!(c.flag("natural_scroll", true));
+    }
+    #[test]
+    fn set_keeps_changes_made_since_the_snapshot() {
+        // The only test that touches the file (and the environment).
+        let d = std::env::temp_dir().join(format!("lumen-conf-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        unsafe { std::env::set_var("XDG_CONFIG_HOME", &d) };
+        let mut c = Conf::load();
+        // The Control Center turns Focus on after Settings took its snapshot.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(path(), "frost = 3\nfocus = on\n").unwrap();
+        c.set("frost", "5");
+        let after = Conf::load();
+        assert_eq!(after.get("focus").as_deref(), Some("on"));
+        assert_eq!(after.get("frost").as_deref(), Some("5"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
