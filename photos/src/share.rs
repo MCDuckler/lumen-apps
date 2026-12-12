@@ -340,6 +340,7 @@ impl Photos {
             Some(_) => vec![
                 MenuItem::Separator,
                 MenuItem::new("Copy Gallery Link", crate::CopyGalleryLink),
+                MenuItem::new("Show QR Code…", crate::GalleryQr),
                 MenuItem::new("Open Gallery", crate::OpenGallery),
                 MenuItem::new("Sync Gallery Now", crate::SyncGallery),
                 MenuItem::new("Take Gallery Offline…", crate::Unpublish),
@@ -393,6 +394,20 @@ impl Photos {
         let Some(url) = self.gesture_album().and_then(|a| self.gallery_of(a)).map(|g| g.url.clone()) else { return };
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
         self.toast("Link copied", false, cx);
+    }
+
+    /// A sheet with the gallery link as a QR code, for a phone across the table.
+    pub fn show_gallery_qr(&mut self, cx: &mut Context<Self>) {
+        let Some(g) = self.gesture_album().and_then(|a| self.gallery_of(a)).cloned() else { return };
+        match qrcode::QrCode::with_error_correction_level(g.url.as_bytes(), qrcode::EcLevel::M) {
+            Ok(code) => {
+                let w = code.width();
+                let dark = code.to_colors().into_iter().map(|c| c == qrcode::Color::Dark).collect();
+                self.org.sheet = Some(Sheet::GalleryQr { title: g.title, url: g.url, width: w, dark });
+                cx.notify();
+            }
+            Err(e) => self.toast(format!("No QR code for this link: {e}"), false, cx),
+        }
     }
 
     pub fn open_gallery(&mut self) {

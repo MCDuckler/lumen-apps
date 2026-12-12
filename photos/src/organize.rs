@@ -96,6 +96,8 @@ pub enum Sheet {
     Export { ids: Vec<String> },
     Publish { album: i64, input: Entity<TextInput>, _sub: Subscription },
     Unpublish { gallery: i64 },
+    /// The gallery link as a QR code: `width`² modules, row-major, true = dark.
+    GalleryQr { title: String, url: String, width: usize, dark: Vec<bool> },
     Keywords { ids: Vec<String>, input: Entity<TextInput>, _sub: Subscription },
 }
 
@@ -596,6 +598,10 @@ impl Photos {
                 self.publish(album, title, cx);
             }
             Sheet::Unpublish { gallery } => self.unpublish(gallery, cx),
+            Sheet::GalleryQr { url, .. } => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
+                self.toast("Link copied", false, cx);
+            }
             // Done: a keyword still in the field is added first.
             Sheet::Keywords { ids, input, .. } => {
                 let text = input.read(cx).text().to_string();
@@ -847,6 +853,12 @@ impl Photos {
                 "Done",
                 false,
             ),
+            Sheet::GalleryQr { title, url, width, dark } => (
+                format!("“{title}”"),
+                qr_body(url, *width, dark.clone()),
+                "Copy Link",
+                false,
+            ),
             Sheet::Unpublish { gallery } => {
                 let title = self.share.galleries.iter().flatten().find(|g| g.id == *gallery).map(|g| g.title.clone()).unwrap_or_default();
                 (
@@ -980,4 +992,38 @@ mod tests {
         let g = group_by(&[("a".to_string(), 3), ("b".to_string(), 0), ("c".to_string(), 3)]);
         assert_eq!(g, vec![(3, vec!["a".to_string(), "c".to_string()]), (0, vec!["b".to_string()])]);
     }
+}
+
+/// The QR code on a white card (with the 4-module quiet zone scanners want), the link under it.
+fn qr_body(url: &str, width: usize, dark: Vec<bool>) -> gpui::AnyElement {
+    const SIDE: f32 = 240.;
+    let n = width + 8;
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(10.))
+        .child(
+            div().size(px(SIDE)).rounded(px(10.)).bg(rgb(0xffffff)).child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |b, _, window, _| {
+                        // Whole device pixels per module, centred, so edges stay crisp.
+                        let scale = window.scale_factor();
+                        let m = ((f32::from(b.size.width) * scale / n as f32).floor() / scale).max(1. / scale);
+                        let side = m * width as f32;
+                        let x0 = f32::from(b.origin.x) + ((f32::from(b.size.width) - side) / 2. * scale).round() / scale;
+                        let y0 = f32::from(b.origin.y) + ((f32::from(b.size.height) - side) / 2. * scale).round() / scale;
+                        for (i, _) in dark.iter().enumerate().filter(|(_, d)| **d) {
+                            let (x, y) = ((i % width) as f32, (i / width) as f32);
+                            let r = gpui::Bounds::new(gpui::point(px(x0 + x * m), px(y0 + y * m)), gpui::size(px(m), px(m)));
+                            window.paint_quad(gpui::fill(r, rgb(0x000000)));
+                        }
+                    },
+                )
+                .size_full(),
+            ),
+        )
+        .child(div().max_w_full().text_size(px(12.)).text_color(rgb(pal().text_dim)).text_center().child(url.to_string()))
+        .into_any_element()
 }

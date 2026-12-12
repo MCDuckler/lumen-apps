@@ -29,7 +29,7 @@ actions!(
         AddToAlbum, RemoveFromAlbum, RenameAlbum, DeleteAlbum, Undo, Redo, ShowInFiles, TrashForce, SheetConfirm,
         SheetCancel, RotateLeft, RotateRight, CopyAdjustments, PasteAdjustments, Cull, ToggleStrip, ToggleUnrated,
         ExportPhotos, CopyPhotos, SetWallpaper, OpenDefault, PublishAlbum, CopyGalleryLink, OpenGallery, SyncGallery,
-        Unpublish, Search, Keywords
+        GalleryQr, Unpublish, Search, Keywords
     ]
 );
 
@@ -1118,6 +1118,9 @@ impl Photos {
     }
     fn on_sync_gallery(&mut self, _: &SyncGallery, _: &mut Window, cx: &mut Context<Self>) {
         self.sync_gallery(cx)
+    }
+    fn on_gallery_qr(&mut self, _: &GalleryQr, _: &mut Window, cx: &mut Context<Self>) {
+        self.show_gallery_qr(cx)
     }
     fn on_unpublish(&mut self, _: &Unpublish, _: &mut Window, cx: &mut Context<Self>) {
         self.start_unpublish(cx)

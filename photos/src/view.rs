@@ -674,6 +674,7 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_copy_gallery_link))
             .on_action(cx.listener(Self::on_open_gallery))
             .on_action(cx.listener(Self::on_sync_gallery))
+            .on_action(cx.listener(Self::on_gallery_qr))
             .on_action(cx.listener(Self::on_unpublish))
             .on_action(cx.listener(Self::on_search))
             .on_action(cx.listener(Self::on_keywords))
