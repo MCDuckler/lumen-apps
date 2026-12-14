@@ -354,13 +354,14 @@ pub fn switch(id: impl Into<SharedString>, on: bool, window: &Window, on_change:
         .cursor_pointer()
         .bg(rgb(mix(off, pal().accent, tint)))
         .child(follow)
-        .child(knob)
-        .on_mouse_down(gpui::MouseButton::Left, move |ev: &gpui::MouseDownEvent, window, _| {
-            let x = f32::from(ev.position.x);
-            SWITCH_DRAG.with(|d| d.borrow_mut().insert(k2.clone(), (x, x, false)));
-            window.refresh();
-        });
-    interact::attach(d, key)
+        .child(knob);
+    // After attach: GPUI runs an element's mouse listeners last-added first, and attach's
+    // press stops propagation (it would swallow this one, and the switch never flipped).
+    interact::attach(d, key).on_mouse_down(gpui::MouseButton::Left, move |ev: &gpui::MouseDownEvent, window, _| {
+        let x = f32::from(ev.position.x);
+        SWITCH_DRAG.with(|d| d.borrow_mut().insert(k2.clone(), (x, x, false)));
+        window.refresh();
+    })
 }
 
 /// A Tahoe slider: a thin track filled with the accent up to `value` (0..1) and a white
