@@ -89,6 +89,11 @@ pub struct Hist {
 }
 
 impl Hist {
+    /// The channels averaged (0..1 per bin).
+    pub fn lum(&self) -> Vec<f32> {
+        self.r.iter().zip(&self.g).zip(&self.b).map(|((r, g), b)| (r + g + b) / 3.0).collect()
+    }
+
     /// From 64-bin counts per channel, each scaled to its inner peak (a peak at pure black or
     /// white would flatten the rest).
     pub fn from_bins(bins: &[[u32; 64]; 3]) -> Hist {

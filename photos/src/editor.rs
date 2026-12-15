@@ -89,6 +89,9 @@ impl Group {
                 for f in FIELDS.iter().filter(|f| f.group == g) {
                     (f.set)(r, f.def);
                 }
+                if g == Group::Light {
+                    r.tone_curve = d.tone_curve;
+                }
             }
         }
     }
@@ -232,6 +235,8 @@ pub enum Knob {
     SplitHue(bool),
     LookAmount,
     Straighten,
+    /// Tone-curve point 0..4 (output level at input 0, ¼, ½, ¾, 1).
+    Curve(usize),
 }
 
 impl Knob {
@@ -241,6 +246,7 @@ impl Knob {
             Knob::SplitHue(_) => (0.0, 360.0, 0.0),
             Knob::LookAmount => (0.0, 1.0, 1.0),
             Knob::Straighten => (-45.0, 45.0, 0.0),
+            Knob::Curve(i) => (0.0, 1.0, i as f32 * 0.25),
             _ => (-1.0, 1.0, 0.0),
         }
     }
@@ -253,6 +259,7 @@ impl Knob {
             Knob::SplitHue(hi) => hue_of(&if hi { &r.split_highlight_hex } else { &r.split_shadow_hex }),
             Knob::LookAmount => r.lut.as_ref().map(|l| l.amount).unwrap_or(1.0),
             Knob::Straighten => r.straighten,
+            Knob::Curve(i) => r.tone_curve.get(i).copied().unwrap_or(i as f32 * 0.25),
         }
     }
 
@@ -279,6 +286,12 @@ impl Knob {
                 }
             }
             Knob::Straighten => r.straighten = (v * 10.0).round() / 10.0,
+            Knob::Curve(i) => {
+                if r.tone_curve.len() != 5 {
+                    r.tone_curve = Recipe::default().tone_curve;
+                }
+                r.tone_curve[i] = (v * 1000.0).round() / 1000.0;
+            }
         }
     }
 
@@ -357,7 +370,7 @@ fn track_colours(k: Knob) -> Option<Vec<u32>> {
         Knob::Hsl(b, 0) => Some((0..=4).map(|i| hue(centre(b) - 30.0 + i as f32 * 15.0)).collect()),
         Knob::Hsl(b, 1) => Some(vec![0x8e8e93, hue(centre(b))]),
         Knob::Hsl(b, _) => Some(vec![0x000000, hue(centre(b)), 0xffffff]),
-        Knob::Bw(_) | Knob::LookAmount | Knob::Straighten => None,
+        Knob::Bw(_) | Knob::LookAmount | Knob::Straighten | Knob::Curve(_) => None,
     }
 }
 
@@ -391,6 +404,9 @@ struct Drag {
     v0: f32,
     /// Track width (px) the drag maps to the knob's whole range.
     w: f32,
+    /// Up/down instead of left/right (the curve's points).
+    vertical: bool,
+    y0: f32,
 }
 
 pub struct Editor {
@@ -1050,16 +1066,18 @@ impl Photos {
         }
         e.undo.push(e.recipe.clone());
         e.redo.clear();
-        e.drag = Some(Drag { knob, x0: f32::from(ev.position.x), v0: knob.get(&e.recipe), w });
+        let vertical = matches!(knob, Knob::Curve(_));
+        e.drag = Some(Drag { knob, x0: f32::from(ev.position.x), y0: f32::from(ev.position.y), v0: knob.get(&e.recipe), w, vertical });
         cx.notify();
     }
 
-    fn knob_move(&mut self, x: f32, fine: bool, cx: &mut Context<Self>) {
+    fn knob_move(&mut self, x: f32, y: f32, fine: bool, cx: &mut Context<Self>) {
         let Some(e) = self.editor.as_mut() else { return };
         let Some(d) = e.drag.as_ref() else { return };
         let (lo, hi, _) = d.knob.range();
         let k = if fine { 0.1 } else { 1.0 };
-        let v = d.v0 + (x - d.x0) / d.w.max(1.0) * (hi - lo) * k;
+        let delta = if d.vertical { d.y0 - y } else { x - d.x0 };
+        let v = d.v0 + delta / d.w.max(1.0) * (hi - lo) * k;
         let knob = d.knob;
         let old = knob.get(&e.recipe);
         knob.set(&mut e.recipe, v);
@@ -1244,7 +1262,7 @@ impl Photos {
                     window.on_mouse_event(move |ev: &gpui::MouseMoveEvent, phase, _, cx| {
                         if phase == gpui::DispatchPhase::Capture {
                             let fine = ev.modifiers.alt || ev.modifiers.shift;
-                            let _ = t1.update(cx, |t, cx| t.knob_move(f32::from(ev.position.x), fine, cx));
+                            let _ = t1.update(cx, |t, cx| t.knob_move(f32::from(ev.position.x), f32::from(ev.position.y), fine, cx));
                         }
                     });
                     let t2 = this.clone();
@@ -1382,13 +1400,17 @@ impl Photos {
                     let i = FIELDS.iter().position(|f| f.key == "split_balance").unwrap();
                     rows.push(self.field_row(i, r, dragging, cx));
                 }
-                _ => {
+                g => {
                     let on = |key: &str| FIELDS.iter().find(|f| f.key == key).is_some_and(|f| ((f.get)(r) - f.def).abs() > 1e-4);
                     for (i, f) in FIELDS.iter().enumerate().filter(|(_, f)| f.group == g && f.needs.is_none_or(|n| on(n))) {
                         if let Some(p) = f.part {
                             rows.push(div().pt(px(4.)).text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(dim)).child(p.to_uppercase()).into_any_element());
                         }
                         rows.push(self.field_row(i, r, dragging, cx));
+                    }
+                    if g == Group::Light {
+                        rows.push(div().pt(px(4.)).text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(dim)).child("TONE CURVE").into_any_element());
+                        rows.push(self.curve_el(r, cx));
                     }
                 }
             }
@@ -1403,6 +1425,102 @@ impl Photos {
             .when(off, |d| d.opacity(0.55))
             .child(header)
             .children(rows)
+            .into_any_element()
+    }
+
+    /// The tone curve: 5 points at fixed inputs, drag up/down (Alt: fine), double-click resets
+    /// one; the photo's luminance histogram behind it.
+    fn curve_el(&self, r: &Recipe, cx: &mut Context<Self>) -> AnyElement {
+        const W: f32 = PANEL_W - 32.0;
+        const H: f32 = 150.0;
+        const DOT: f32 = 12.0;
+        let ys: Vec<f32> = (0..5).map(|i| Knob::Curve(i).get(r)).collect();
+        let hist = self.editor.as_ref().and_then(|e| e.shown.as_ref()).map(|s| s.hist.clone());
+        let accent = pal().accent;
+        let grid = pal().hairline;
+        let ys2 = ys.clone();
+        let canvas = gpui::canvas(
+            |_, _, _| (),
+            move |b, _, window: &mut Window, _| {
+                let (ox, oy) = (f32::from(b.origin.x), f32::from(b.origin.y));
+                let pt = |x: f32, y: f32| gpui::point(px(ox + x), px(oy + y));
+                // histogram (luminance), faint
+                if let Some(h) = &hist {
+                    let lum = h.lum();
+                    let peak = lum.iter().copied().fold(1.0f32, f32::max);
+                    let n = lum.len().max(1);
+                    let mut pb = gpui::PathBuilder::fill();
+                    pb.move_to(pt(0.0, H));
+                    for (i, v) in lum.iter().enumerate() {
+                        pb.line_to(pt(i as f32 / (n - 1).max(1) as f32 * W, H - (v / peak).sqrt() * H * 0.9));
+                    }
+                    pb.line_to(pt(W, H));
+                    pb.close();
+                    if let Ok(p) = pb.build() {
+                        window.paint_path(p, gpui::rgba(0xffffff14));
+                    }
+                }
+                // grid: quarters + the neutral diagonal
+                for i in 1..4 {
+                    let f = i as f32 / 4.0;
+                    for (a, c) in [((f * W, 0.0), (f * W, H)), ((0.0, f * H), (W, f * H))] {
+                        let mut pb = gpui::PathBuilder::stroke(px(1.));
+                        pb.move_to(pt(a.0, a.1));
+                        pb.line_to(pt(c.0, c.1));
+                        if let Ok(p) = pb.build() {
+                            window.paint_path(p, gpui::rgba(grid));
+                        }
+                    }
+                }
+                let mut pb = gpui::PathBuilder::stroke(px(1.));
+                pb.move_to(pt(0.0, H));
+                pb.line_to(pt(W, 0.0));
+                if let Ok(p) = pb.build() {
+                    window.paint_path(p, gpui::rgba(0xffffff26));
+                }
+                // the curve
+                let mut pb = gpui::PathBuilder::stroke(px(2.));
+                for (i, y) in ys2.iter().enumerate() {
+                    let p = pt(i as f32 * 0.25 * W, (1.0 - y) * H);
+                    if i == 0 {
+                        pb.move_to(p);
+                    } else {
+                        pb.line_to(p);
+                    }
+                }
+                if let Ok(p) = pb.build() {
+                    window.paint_path(p, gpui::rgb(accent));
+                }
+            },
+        )
+        .absolute()
+        .inset_0();
+        div()
+            .relative()
+            .w(px(W))
+            .h(px(H))
+            .rounded(px(6.))
+            .bg(rgba(0x0000002a))
+            .child(canvas)
+            .children(ys.iter().enumerate().map(|(i, y)| {
+                let k = Knob::Curve(i);
+                div()
+                    .id(("e-curve", i))
+                    .absolute()
+                    .left(px(i as f32 * 0.25 * W - DOT / 2.0))
+                    .top(px((1.0 - y) * H - DOT / 2.0))
+                    .size(px(DOT))
+                    .rounded_full()
+                    .bg(rgb(0xffffff))
+                    .border_2()
+                    .border_color(rgb(accent))
+                    .cursor(gpui::CursorStyle::ResizeUpDown)
+                    .tooltip(tip(format!("Input {}%: drag up or down, double-click to reset", i * 25)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.knob_down(k, ev, H, cx)
+                    }))
+            }))
             .into_any_element()
     }
 
