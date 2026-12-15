@@ -86,4 +86,18 @@ base8 = pipeline.to_pil(pipeline.render_array(src, EditRecipe(), None))
 for amt in (0.0, 0.6):
     pipeline.sharpen_pil(base8, amt).save(out / f"sharpen_{int(amt * 10)}.png")
 (out / "cases.json").write_text(json.dumps(manifest, indent=1))
+
+# overlays (on the identity render, with the server's own assets)
+import shutil
+from app import overlays
+
+srv = Path(sys.argv[1])
+shutil.copy(srv / "leaks" / "warm-edge.png", out / "leak.png")
+shutil.copy(srv / "borders" / "polaroid.png", out / "border.png")
+leak_png = Image.open(out / "leak.png")
+params = {pid: overlays.leak_params(pid, "warm-edge.png") for pid in ("", "7da0707508b151b4", "abc")}
+overlays.apply_light_leak(base8, leak_png, 0.8, params["7da0707508b151b4"]).save(out / "ov_leak.png")
+overlays.apply_film_border(base8, Image.open(out / "border.png")).save(out / "ov_border.png")
+overlays.apply_date_stamp(base8, overlays._format_stamp(None, "2026:12:15 10:00:00")).save(out / "ov_stamp.png")
+(out / "overlays.json").write_text(json.dumps({"leak_params": params, "stamp": overlays._format_stamp(None, "2026:12:15 10:00:00")}, indent=1))
 print(f"{len(manifest)} cases -> {out}")

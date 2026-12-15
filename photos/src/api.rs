@@ -616,6 +616,21 @@ pub fn lut_png(name: &str) -> Result<Vec<u8>> {
     get_bytes(&format!("/api/luts/{enc}"), 32 << 20)
 }
 
+/// The overlay assets of a kind ("leaks" or "borders"): PNG names.
+pub fn overlay_names(kind: &str) -> Result<Vec<String>> {
+    let v = get_json(&format!("/api/overlays/{kind}"))?;
+    Ok(v["items"].as_array().into_iter().flatten().filter_map(|i| i["name"].as_str().map(str::to_string)).collect())
+}
+
+/// One overlay asset (RGBA PNG).
+pub fn overlay_png(kind: &str, name: &str) -> Result<Vec<u8>> {
+    let enc: String = name
+        .bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect();
+    get_bytes(&format!("/api/overlays/{kind}/{enc}"), 16 << 20)
+}
+
 /// The looks there are (Hald CLUT names, folder/name.png).
 pub fn luts() -> Result<Vec<String>> {
     let v = get_json("/api/luts")?;

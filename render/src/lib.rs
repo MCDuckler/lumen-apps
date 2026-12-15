@@ -12,6 +12,7 @@
 
 pub mod blur;
 pub mod lut;
+pub mod overlay;
 pub mod recipe;
 pub mod resize;
 pub mod sharpen;

@@ -10,6 +10,7 @@ use crate::Photos;
 use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, Context, MouseButton, MouseDownEvent, RenderImage, ScrollDelta, ScrollEvent, Window};
 use lumen_ui::controls::{capsule, capsule_button, symbol, tip};
 use lumen_ui::theme::pal;
+use p3k_render::overlay::{leak_params, LeakParams, Rgba8};
 use p3k_render::{lut::Lut, recipe::hex_rgb, recipe::rgb_hex, Image, Recipe};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -29,10 +30,11 @@ pub enum Group {
     Detail,
     Effects,
     Split,
+    Overlays,
 }
 
 impl Group {
-    const ALL: [Group; 7] = [Group::Light, Group::Colour, Group::Mix, Group::Bw, Group::Split, Group::Effects, Group::Detail];
+    const ALL: [Group; 8] = [Group::Light, Group::Colour, Group::Mix, Group::Bw, Group::Split, Group::Effects, Group::Overlays, Group::Detail];
 
     fn title(self) -> &'static str {
         match self {
@@ -43,6 +45,7 @@ impl Group {
             Group::Detail => "Detail",
             Group::Effects => "Effects",
             Group::Split => "Split Toning",
+            Group::Overlays => "Film Extras",
         }
     }
 
@@ -55,6 +58,7 @@ impl Group {
             Group::Detail => "detail",
             Group::Effects => "effects",
             Group::Split => "split",
+            Group::Overlays => "overlays",
         }
     }
 
@@ -66,6 +70,13 @@ impl Group {
             Group::Bw => {
                 r.bw_amount = 0.0;
                 r.bw_mixer = d.bw_mixer;
+            }
+            Group::Overlays => {
+                r.light_leak = None;
+                r.light_leak_amount = d.light_leak_amount;
+                r.film_border = None;
+                r.date_stamp = false;
+                r.date_stamp_text = None;
             }
             Group::Split => {
                 r.split_shadow_hex = d.split_shadow_hex;
@@ -166,6 +177,7 @@ pub static FIELDS: &[Field] = &[
     field!(bloom_amount, "Bloom", Effects, None, 0.0, 1.0, 0.0, Amount),
     field!(bloom_threshold, "Bloom Threshold", Effects, None, 0.0, 1.0, 0.7, Amount, Some("bloom_amount")),
     field!(bloom_radius, "Bloom Radius", Effects, None, 0.0, 1.0, 0.5, Amount, Some("bloom_amount")),
+    field!(light_leak_amount, "Leak Strength", Overlays, None, 0.0, 1.0, 0.5, Amount),
     field!(sharpening, "Sharpening", Detail, None, 0.0, 1.0, 0.0, Amount),
     field!(dehaze, "Dehaze", Detail, None, -1.0, 1.0, 0.0, Percent),
 ];
@@ -417,6 +429,9 @@ pub struct Editor {
     pub crop_aspect: Option<f32>,
     pub crop_portrait: bool,
     pub crop_drag: Option<crate::crop::CropDrag>,
+    /// Overlay assets by "kind/name" (None: loading or missing) and the choices.
+    assets: HashMap<String, Option<Arc<Rgba8>>>,
+    overlay_names: Option<Option<(Vec<String>, Vec<String>)>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -458,6 +473,8 @@ impl Editor {
             crop_aspect: None,
             crop_portrait: false,
             crop_drag: None,
+            assets: HashMap::new(),
+            overlay_names: None,
         }
     }
 
@@ -519,7 +536,20 @@ fn hist_of(rgb: &[u8]) -> Hist {
 }
 
 /// Renders `recipe` on the base scaled to `le` (reusing `work` when it already is).
-fn render_job(base: Arc<Image>, work: Option<Arc<Image>>, le: usize, recipe: Recipe, lut: Option<Arc<Lut>>) -> (Arc<Image>, Rendered) {
+/// What the overlays need, resolved (assets loaded).
+#[derive(Clone, Default)]
+pub struct Ov {
+    leak: Option<(Arc<Rgba8>, f32, LeakParams)>,
+    border: Option<Arc<Rgba8>>,
+    stamp: Option<String>,
+}
+
+fn stamp_font() -> Option<&'static [u8]> {
+    static FONT: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+    FONT.get_or_init(|| std::fs::read(p3k_render::overlay::STAMP_FONT).ok()).as_deref()
+}
+
+fn render_job(base: Arc<Image>, work: Option<Arc<Image>>, le: usize, recipe: Recipe, lut: Option<Arc<Lut>>, ov: Ov) -> (Arc<Image>, Rendered) {
     // the base scaled as the server scales it for a preview (same pixels in, same look out)
     let size = p3k_render::resize::thumbnail_size(base.w, base.h, le);
     let work = match work {
@@ -529,6 +559,15 @@ fn render_job(base: Arc<Image>, work: Option<Arc<Image>>, le: usize, recipe: Rec
     let out = p3k_render::render(&work, &recipe, lut.as_deref());
     let mut rgb8 = out.to_rgb8();
     p3k_render::sharpen::output(&mut rgb8, out.w, out.h, recipe.sharpening);
+    if let Some((leak, amount, p)) = &ov.leak {
+        p3k_render::overlay::light_leak(&mut rgb8, out.w, out.h, leak, *amount, p);
+    }
+    if let Some(b) = &ov.border {
+        p3k_render::overlay::film_border(&mut rgb8, out.w, out.h, b);
+    }
+    if let (Some(t), Some(f)) = (&ov.stamp, stamp_font()) {
+        p3k_render::overlay::date_stamp(&mut rgb8, out.w, out.h, t, f);
+    }
     let hist = hist_of(&rgb8);
     let mut bgra = vec![255u8; out.w * out.h * 4];
     for (o, c) in bgra.chunks_exact_mut(4).zip(rgb8.chunks_exact(3)) {
@@ -834,6 +873,7 @@ impl Photos {
             },
             None => None,
         };
+        let ov = self.resolve_overlays(&recipe, cx);
         let e = self.editor.as_mut().unwrap();
         if e.want_le == 0 {
             e.want_le = 1536;
@@ -844,10 +884,10 @@ impl Photos {
         let need_before = e.before.is_none();
         cx.spawn(async move |this, cx| {
             let b2 = base.clone();
-            let (work, shown) = cx.background_executor().spawn(async move { render_job(b2, work, le, recipe, lut) }).await;
+            let (work, shown) = cx.background_executor().spawn(async move { render_job(b2, work, le, recipe, lut, ov) }).await;
             let before = if need_before {
                 let w = work.clone();
-                Some(cx.background_executor().spawn(async move { render_job(base, Some(w), le, Recipe::default(), None).1 }).await)
+                Some(cx.background_executor().spawn(async move { render_job(base, Some(w), le, Recipe::default(), None, Ov::default()).1 }).await)
             } else {
                 None
             };
@@ -873,6 +913,75 @@ impl Photos {
             });
         })
         .detach();
+    }
+
+    /// The overlays for a render: the assets that are loaded (others start loading and
+    /// render again when they arrive). None while cropping (the frame is the whole photo).
+    fn resolve_overlays(&mut self, r: &Recipe, cx: &mut Context<Self>) -> Ov {
+        let Some(e) = self.editor.as_ref() else { return Ov::default() };
+        if e.tab == Tab::Crop {
+            return Ov::default();
+        }
+        let id = e.id.clone();
+        let mut ov = Ov::default();
+        if let Some(name) = &r.light_leak {
+            match self.overlay_asset("leaks", name, cx) {
+                Some(img) => ov.leak = Some((img, r.light_leak_amount, leak_params(&id, name))),
+                None => {}
+            }
+        }
+        if let Some(name) = &r.film_border {
+            ov.border = self.overlay_asset("borders", name, cx);
+        }
+        if r.date_stamp {
+            let dt = self.lib.get(&id).and_then(|i| i.capture_dt.clone());
+            let today = chrono_today();
+            ov.stamp = Some(p3k_render::overlay::stamp_text(r.date_stamp_text.as_deref(), dt.as_deref(), today));
+        }
+        ov
+    }
+
+    fn overlay_asset(&mut self, kind: &'static str, name: &str, cx: &mut Context<Self>) -> Option<Arc<Rgba8>> {
+        let key = format!("{kind}/{name}");
+        let e = self.editor.as_mut()?;
+        if let Some(a) = e.assets.get(&key) {
+            return a.clone();
+        }
+        e.assets.insert(key.clone(), None);
+        let name = name.to_string();
+        cx.spawn(async move |this, cx| {
+            let got = cx.background_executor().spawn(async move { api::overlay_png(kind, &name).ok().and_then(|b| Rgba8::from_png(&b)) }).await;
+            let _ = this.update(cx, |t, cx| {
+                let ok = got.is_some();
+                if let Some(e) = t.editor.as_mut() {
+                    e.assets.insert(key, got.map(Arc::new));
+                }
+                if ok {
+                    t.render_edit(cx);
+                }
+            });
+        })
+        .detach();
+        None
+    }
+
+    /// The overlay choices (leaks, borders), fetched once per edit session.
+    fn overlay_names(&mut self, cx: &mut Context<Self>) -> Option<(Vec<String>, Vec<String>)> {
+        let e = self.editor.as_mut()?;
+        if e.overlay_names.is_none() {
+            e.overlay_names = Some(None);
+            cx.spawn(async move |this, cx| {
+                let got = cx.background_executor().spawn(async move { (api::overlay_names("leaks").unwrap_or_default(), api::overlay_names("borders").unwrap_or_default()) }).await;
+                let _ = this.update(cx, |t, cx| {
+                    if let Some(e) = t.editor.as_mut() {
+                        e.overlay_names = Some(Some(got));
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        e.overlay_names.clone().flatten()
     }
 
     fn load_lut(&mut self, name: String, cx: &mut Context<Self>) {
@@ -1260,6 +1369,7 @@ impl Photos {
                         }
                     }
                 }
+                Group::Overlays => rows.extend(self.overlays_rows(r, dragging, cx)),
                 Group::Split => {
                     for (high, label) in [(false, "Shadow Hue"), (true, "Highlight Hue")] {
                         let k = Knob::SplitHue(high);
@@ -1294,6 +1404,80 @@ impl Photos {
             .child(header)
             .children(rows)
             .into_any_element()
+    }
+
+    fn overlays_rows(&mut self, r: &Recipe, dragging: Option<Knob>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let dim = pal().text_dim;
+        let (leaks, borders) = self.overlay_names(cx).unwrap_or_default();
+        let pretty = |n: &str| {
+            let s = n.trim_end_matches(".png").replace('-', " ");
+            let mut c = s.chars();
+            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+        };
+        let chips = |id: &'static str, names: &[String], current: Option<&String>, set: fn(&mut Recipe, Option<String>), cx: &mut Context<Self>| {
+            let mut all: Vec<(String, Option<String>)> = vec![("None".into(), None)];
+            all.extend(names.iter().map(|n| (pretty(n), Some(n.clone()))));
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(5.))
+                .children(all.into_iter().enumerate().map(|(i, (label, v))| {
+                    let on = v.as_ref() == current;
+                    div()
+                        .id((id, i))
+                        .px(px(9.))
+                        .h(px(24.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .when(on, |d| d.bg(rgb(pal().accent)).text_color(rgb(0xffffff)))
+                        .when(!on, |d| d.bg(rgba(pal().hover)))
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let v = v.clone();
+                            this.edit_apply(move |r| set(r, v), cx)
+                        }))
+                }))
+                .into_any_element()
+        };
+        let sub = |t: &'static str| div().pt(px(4.)).text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(dim)).child(t.to_uppercase()).into_any_element();
+        let mut rows = vec![sub("Light Leak"), chips("e-leak", &leaks, r.light_leak.as_ref(), |r, v| r.light_leak = v, cx)];
+        if r.light_leak.is_some() {
+            let i = FIELDS.iter().position(|f| f.key == "light_leak_amount").unwrap();
+            rows.push(self.field_row(i, r, dragging, cx));
+        }
+        rows.push(sub("Border"));
+        rows.push(chips("e-border", &borders, r.film_border.as_ref(), |r, v| r.film_border = v, cx));
+        rows.push(sub("Date Stamp"));
+        let on = r.date_stamp;
+        rows.push(
+            div()
+                .flex()
+                .gap(px(5.))
+                .children([(false, "Off"), (true, "Capture Date")].into_iter().map(|(v, label)| {
+                    let sel = on == v;
+                    div()
+                        .id(gpui::SharedString::from(format!("e-stamp-{v}")))
+                        .px(px(9.))
+                        .h(px(24.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .when(sel, |d| d.bg(rgb(pal().accent)).text_color(rgb(0xffffff)))
+                        .when(!sel, |d| d.bg(rgba(pal().hover)))
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| this.edit_apply(move |r| r.date_stamp = v, cx)))
+                }))
+                .into_any_element(),
+        );
+        if let Some(t) = r.date_stamp_text.as_ref().filter(|_| on) {
+            rows.push(div().text_size(px(11.)).text_color(rgb(dim)).child(format!("Custom text: {t}")).into_any_element());
+        }
+        rows
     }
 
     /// The 8 hue bands; click one to adjust it (a dot marks the adjusted ones).
@@ -1464,4 +1648,11 @@ mod tests {
         assert_eq!(show(f("wb_temp"), 6540.0), "6550 K");
         assert_eq!(show(f("grain_amount"), 0.3), "30");
     }
+}
+
+/// Today's (year, month, day), local time (the stamp's fallback, as the server does).
+fn chrono_today() -> (i32, u32, u32) {
+    use chrono::Datelike;
+    let d = chrono::Local::now().date_naive();
+    (d.year(), d.month(), d.day())
 }

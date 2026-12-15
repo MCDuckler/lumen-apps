@@ -73,20 +73,25 @@ pub fn thumbnail_size(w: usize, h: usize, le: usize) -> (usize, usize) {
 
 /// Lanczos resample of 8-bit RGB to `ow`×`oh`.
 pub fn resample_rgb8(src: &[u8], w: usize, h: usize, ow: usize, oh: usize) -> Vec<u8> {
+    resample8(src, w, h, ow, oh, 3)
+}
+
+/// Lanczos resample of 8-bit pixels with `n` channels (Pillow's fixed-point maths).
+pub fn resample8(src: &[u8], w: usize, h: usize, ow: usize, oh: usize, n: usize) -> Vec<u8> {
     let init = 1i64 << (PRECISION_BITS - 1);
     // horizontal
     let tmp: Vec<u8> = if ow != w {
         let k = coeffs(w, ow);
-        let mut out = vec![0u8; ow * h * 3];
-        out.par_chunks_mut(ow * 3).enumerate().for_each(|(y, row)| {
-            let s = &src[y * w * 3..(y + 1) * w * 3];
+        let mut out = vec![0u8; ow * h * n];
+        out.par_chunks_mut(ow * n).enumerate().for_each(|(y, row)| {
+            let s = &src[y * w * n..(y + 1) * w * n];
             for (x, (x0, wt)) in k.iter().enumerate() {
-                for c in 0..3 {
+                for c in 0..n {
                     let mut acc = init;
                     for (i, kv) in wt.iter().enumerate() {
-                        acc += s[(x0 + i) * 3 + c] as i64 * *kv as i64;
+                        acc += s[(x0 + i) * n + c] as i64 * *kv as i64;
                     }
-                    row[x * 3 + c] = clip8(acc);
+                    row[x * n + c] = clip8(acc);
                 }
             }
         });
@@ -98,13 +103,13 @@ pub fn resample_rgb8(src: &[u8], w: usize, h: usize, ow: usize, oh: usize) -> Ve
         return tmp;
     }
     let k = coeffs(h, oh);
-    let mut out = vec![0u8; ow * oh * 3];
-    out.par_chunks_mut(ow * 3).enumerate().for_each(|(y, row)| {
+    let mut out = vec![0u8; ow * oh * n];
+    out.par_chunks_mut(ow * n).enumerate().for_each(|(y, row)| {
         let (y0, wt) = &k[y];
-        for x in 0..ow * 3 {
+        for x in 0..ow * n {
             let mut acc = init;
             for (i, kv) in wt.iter().enumerate() {
-                acc += tmp[(y0 + i) * ow * 3 + x] as i64 * *kv as i64;
+                acc += tmp[(y0 + i) * ow * n + x] as i64 * *kv as i64;
             }
             row[x] = clip8(acc);
         }
