@@ -1,5 +1,7 @@
 # Lumen Photos: plan
 
+> 2026-12-15: remaining work continues in plans/photos-complete.md (feature parity with P3K + UI revision).
+
 Goal: a native Photos app for Lumen (macOS Tahoe Photos in behaviour and look) that is the daily
 way to browse, cull, find, share and lightly edit every photo and video on the machine, with
 Photoshopper3000 (P3K, ~/IdeaProjects/photo-edit) as its library engine. One library, one change

@@ -321,6 +321,8 @@ impl Photos {
                     self.connect(cx);
                 }
                 Msg::Event(api::Event::Hello(head)) => {
+                    self.thumbs.retry_failed();
+                    redraw = true;
                     if matches!(self.status, Status::Offline(_)) {
                         self.status = Status::Ready;
                         redraw = true;

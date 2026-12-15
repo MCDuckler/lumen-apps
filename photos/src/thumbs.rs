@@ -160,6 +160,15 @@ impl Thumbs {
         }
     }
 
+    /// The server is (back) up: try everything we gave up on again. Fetches that failed while
+    /// it was down (the grid draws from the cached library before the server answers) would
+    /// otherwise stay grey: a thumb event only comes for thumbnails the server newly makes.
+    pub fn retry_failed(&mut self) {
+        for s in self.slots.values_mut() {
+            s.failed = false;
+        }
+    }
+
     /// Frees images not drawn this frame, oldest first, until under budget. Returns them for
     /// `cx.drop_image`.
     pub fn evict(&mut self) -> Vec<Arc<RenderImage>> {
