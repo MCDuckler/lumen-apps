@@ -25,6 +25,8 @@ const OPEN_S: f32 = 0.32;
 const CLOSE_S: f32 = 0.26;
 const SLIDE_S: f32 = 0.24;
 const INFO_W: f32 = 300.;
+/// The viewer's backdrop: near-black in light and dark mode alike (photos read best on it).
+const VIEWER_BG: u32 = 0x0c0c0d;
 /// Long edge asked of the server for edited photos (unedited ones come at their preview size).
 const PREVIEW_PX: u32 = 2048;
 /// Decoded previews kept (the current photo and its neighbours, a few back).
@@ -348,15 +350,20 @@ impl Photos {
     // ------------------------------------------------------------------ zoom & pan
 
     /// The image area (content-area coords) and the photo's fit rect in it.
+    /// The viewer covers the whole window (the sidebar too); coordinates stay the grid's
+    /// (content area), so the stage starts left of 0 by the sidebar's width. The toolbar
+    /// floats over the photo (it hides when idle); the photo leaves room for it, the filmstrip
+    /// and the info panel only while they show.
     fn stage(&self) -> (Rect, Rect) {
         let vp = self.viewport.get();
-        let info = self.viewer.as_ref().is_some_and(|v| v.info);
+        let side = vp.x;
         let strip = self.viewer.as_ref().is_some_and(|v| v.strip);
+        let info = self.viewer.as_ref().is_some_and(|v| v.info);
         let area = Rect {
-            x: 0.0,
+            x: -side,
             y: TOOLBAR_H,
-            w: vp.w - if info { INFO_W + INSET } else { 0.0 },
-            h: (vp.h - TOOLBAR_H - if strip { STRIP_H } else { 0.0 }).max(1.0),
+            w: vp.w + side - if info { INFO_W + 20.0 } else { 0.0 },
+            h: (vp.h - TOOLBAR_H - if strip { STRIP_H } else { 12.0 }).max(1.0),
         };
         let a = self.viewer.as_ref().and_then(|v| self.lib.get(&v.id)).map(|i| i.aspect()).unwrap_or(1.0);
         (area, contain(a, area))
@@ -586,7 +593,9 @@ impl Photos {
             None => layers.push(place(main_img, rect)),
         }
 
-        let entity_bg = rgb(pal().window_bg);
+        let entity_bg = rgb(VIEWER_BG);
+        let side = self.viewport.get().x;
+        let controls_hidden = idle && closing.is_none() && !self.viewer.as_ref().is_some_and(|v| v.cull);
         let toolbar = self.viewer_toolbar(&item, window, cx);
         let strip_el = self.viewer.as_ref().filter(|v| v.strip && v.closing.is_none()).map(|_| ()).and_then(|_| self.filmstrip(area, controls_fade(t_open), window, cx));
         let controls_opacity = if closing.is_some() { 0.0 } else { ease(t_open) };
@@ -649,55 +658,80 @@ impl Photos {
                         ),
                 )
             });
+        let toolbar_opacity = controls_opacity * if controls_hidden { 0.0 } else { 1.0 };
+        let content = div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(side))
+            .right_0()
+            .child(if clip {
+                // Open: the photo stays in its stage.
+                div()
+                    .absolute()
+                    .left(px(area.x))
+                    .top(px(0.))
+                    .w(px(area.w + if info { INFO_W + 20.0 } else { 0.0 }))
+                    .h(px(area.y + area.h + 12.0))
+                    .overflow_hidden()
+                    .child(div().absolute().left(px(-area.x)).top_0().size_full().children(layers))
+            } else {
+                div().absolute().inset_0().children(layers)
+            })
+            .child(stage)
+            .child(
+                div()
+                    .id("viewer-bar")
+                    .absolute()
+                    .top_0()
+                    .left(px(area.x))
+                    .right_0()
+                    .h(px(TOOLBAR_H + 24.))
+                    .opacity(toolbar_opacity)
+                    .bg(gpui::linear_gradient(180., gpui::linear_color_stop(rgba(0x000000b0), 0.), gpui::linear_color_stop(rgba(0x00000000), 1.)))
+                    .on_mouse_move(cx.listener(|this, _, _, cx| {
+                        if let Some(v) = this.viewer.as_mut() {
+                            let was_idle = v.moved_at.elapsed() > IDLE;
+                            v.moved_at = Instant::now();
+                            if was_idle {
+                                cx.notify();
+                            }
+                            schedule_idle_redraw(cx);
+                        }
+                    }))
+                    .child(toolbar),
+            )
+            .when(info && closing.is_none(), |d| d.child(self.info_pane(&item, &id, area, cx)))
+            .children(strip_el);
         Some(
             div()
                 .id("viewer")
                 .absolute()
-                .inset_0()
+                .top_0()
+                .bottom(px(-2. * INSET))
+                .left(px(-side))
+                .right_0()
                 .occlude()
+                .text_color(rgb(0xf5f5f7))
                 .child(div().absolute().inset_0().bg(entity_bg).opacity(backdrop))
-                .child(if clip {
-                    // Open: the photo stays in its stage (not under the info pane or the bars).
-                    div()
-                        .absolute()
-                        .left(px(area.x))
-                        .top(px(area.y))
-                        .w(px(area.w))
-                        .h(px(area.h))
-                        .overflow_hidden()
-                        .child(div().absolute().left(px(-area.x)).top(px(-area.y)).size_full().children(layers))
-                } else {
-                    div().absolute().inset_0().overflow_hidden().children(layers)
-                })
-                .child(stage)
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(TOOLBAR_H))
-                        .bg(entity_bg)
-                        .opacity(controls_opacity)
-                        .child(toolbar),
-                )
-                .when(info && closing.is_none(), |d| d.child(self.info_pane(&item, &id, area, cx)))
-                .children(strip_el)
+                .child(content)
                 .into_any_element(),
         )
     }
 
-    fn viewer_toolbar(&self, it: &library::Item, _window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn viewer_toolbar(&self, it: &library::Item, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::commands::tip_text;
         let info = self.viewer.as_ref().is_some_and(|v| v.info);
         let cull = self.viewer.as_ref().is_some_and(|v| v.cull);
         let unrated_only = self.viewer.as_ref().is_some_and(|v| v.unrated_only);
-        let strip = self.viewer.as_ref().is_some_and(|v| v.strip);
         let deleted = it.deleted_at.is_some();
+        let rating = it.rating;
         chrome::toolbar()
+            .child(div().pl(px(8.)).pr(px(4.)).child(chrome::traffic_lights(window)))
             .child(
                 capsule("v-nav").child(
                     capsule_button("v-back", "go-previous", true, false)
-                        .tooltip(tip("Back to the library (Esc)"))
+                        .tooltip(tip("Back to the Library (Esc)"))
                         .on_click(cx.listener(|this, _, _, cx| this.close_viewer(cx))),
                 ),
             )
@@ -706,68 +740,142 @@ impl Photos {
                     .flex()
                     .flex_col()
                     .min_w_0()
-                    .child(chrome::title(if cull { "Culling".to_string() } else { library::when_label(it.capture_dt.as_deref()) }))
-                    .child(div().text_size(px(11.)).text_color(rgb(pal().text_dim)).truncate().child(if cull {
+                    .flex_shrink(1.)
+                    .child(div().text_size(px(15.)).font_weight(gpui::FontWeight::BOLD).truncate().child(if cull { "Culling".to_string() } else { library::when_label(it.capture_dt.as_deref()) }))
+                    .child(div().text_size(px(11.)).text_color(rgba(0xffffffa0)).truncate().child(if cull {
                         let unrated = self.view.iter().filter(|&&i| self.lib.items[i].rating == 0).count();
                         let pos = self.viewer.as_ref().map(|v| v.pos + 1).unwrap_or(0);
-                        format!("{pos} of {} · {unrated} unrated · 0–5 rate · X reject · . favourite", self.view.len())
+                        format!("{pos} of {} · {unrated} unrated · 1–5 rate · X reject · . favourite · U unrated only", crate::sidebar::group(self.view.len()))
                     } else {
-                        it.filename.clone()
+                        let pos = self.viewer.as_ref().map(|v| v.pos + 1).unwrap_or(0);
+                        format!("{} · {} of {}", it.filename, crate::sidebar::group(pos), crate::sidebar::group(self.view.len()))
                     })),
             )
             .child(div().flex_1())
             .when(cull, |d| {
                 d.child(
                     capsule("v-cull").child(
-                        capsule_button("v-unrated", "starred", true, unrated_only)
-                            .tooltip(tip(if unrated_only { "Show every photo (U)" } else { "Only unrated photos (U)" }))
+                        div()
+                            .id("v-unrated")
+                            .h(px(32.))
+                            .px(px(12.))
+                            .flex()
+                            .items_center()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .when(unrated_only, |d| d.bg(rgb(pal().accent)).text_color(rgb(0xffffff)))
+                            .child("Unrated Only")
+                            .tooltip(tip(if unrated_only { "Show Every Photo (U)" } else { "Only Unrated Photos (U)" }))
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_unrated(cx))),
                     ),
                 )
             })
+            .when(!deleted, |d| {
+                d.child(
+                    capsule("v-mark")
+                        .child(
+                            capsule_button("v-fav", "emblem-favorite", true, it.favorite)
+                                .tooltip(tip(if it.favorite { "Unfavourite (.)" } else { "Favourite (.)" }))
+                                .on_click(cx.listener(|this, _, w, cx| this.on_favorite(&crate::Favorite, w, cx))),
+                        )
+                        .child(
+                            capsule_button("v-rate", if rating > 0 { "starred" } else { "non-starred" }, true, rating > 0)
+                                .tooltip(tip(if rating > 0 { format!("Rated {} (0–5, X rejects)", "★".repeat(rating as usize)) } else { "Rate (0–5, X rejects)".to_string() }))
+                                .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, w, cx| {
+                                    cx.stop_propagation();
+                                    this.rate_menu(rating, ev.position, w, cx)
+                                })),
+                        ),
+                )
+            })
             .child(
-                capsule("v-actions")
-                    .child(
-                        capsule_button("v-fav", "emblem-favorite", true, it.favorite)
-                            .tooltip(tip(if it.favorite { "Unfavourite (.)" } else { "Favourite (.)" }))
-                            .on_click(cx.listener(|this, _, w, cx| this.on_favorite(&crate::Favorite, w, cx))),
-                    )
+                capsule("v-info").child(
+                    capsule_button("v-info-btn", "dialog-information", true, info)
+                        .tooltip(tip(tip_text(&crate::ToggleInfo)))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_info(cx))),
+                ),
+            )
+            .when(!it.is_video() && !deleted, |d| {
+                let id = it.id.clone();
+                d.child(
+                    lumen_ui::controls::button_prominent("v-edit", None, "Edit")
+                        .tooltip(tip("Edit (E)"))
+                        .on_click(move |_, _, _| open_editor(&id)),
+                )
+            })
+            .child(
+                capsule("v-more")
                     .child(
                         capsule_button("v-share", "document-send", true, false)
                             .tooltip(tip("Share"))
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                let at = w.mouse_position();
-                                this.share_menu(at, w, cx)
+                            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, w, cx| {
+                                cx.stop_propagation();
+                                this.share_menu(ev.position, w, cx)
                             })),
                     )
                     .child(
-                        capsule_button("v-strip", "view-list", true, strip)
-                            .tooltip(tip("Filmstrip (F)"))
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_strip(cx))),
-                    )
-                    .child(
-                        capsule_button("v-info", "dialog-information", true, info)
-                            .tooltip(tip("Info (Ctrl+I)"))
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_info(cx))),
-                    )
-                    .when(!it.is_video(), |d| {
-                        let id = it.id.clone();
-                        d.child(
-                            capsule_button("v-edit", "equalizer", true, false)
-                                .tooltip(tip("Edit in Photoshopper (E)"))
-                                .on_click(move |_, _, _| open_editor(&id)),
-                        )
-                    })
-                    .child(if deleted {
-                        capsule_button("v-restore", "view-refresh", true, false)
-                            .tooltip(tip("Recover (Ctrl+R)"))
-                            .on_click(cx.listener(|this, _, w, cx| this.on_restore(&crate::Restore, w, cx)))
-                    } else {
-                        capsule_button("v-trash", "user-trash", true, false)
-                            .tooltip(tip("Delete (Del)"))
-                            .on_click(cx.listener(|this, _, w, cx| this.on_trash(&crate::Trash, w, cx)))
-                    }),
+                        capsule_button("v-menu", "view-more-horizontal", true, false)
+                            .tooltip(tip("More"))
+                            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, w, cx| {
+                                cx.stop_propagation();
+                                this.viewer_more_menu(ev.position, w, cx)
+                            })),
+                    ),
             )
+            .child(
+                capsule("v-del").child(if deleted {
+                    capsule_button("v-restore", "view-refresh", true, false)
+                        .tooltip(tip(tip_text(&crate::Restore)))
+                        .on_click(cx.listener(|this, _, w, cx| this.on_restore(&crate::Restore, w, cx)))
+                } else {
+                    capsule_button("v-trash", "user-trash", true, false)
+                        .tooltip(tip("Delete (Delete)"))
+                        .on_click(cx.listener(|this, _, w, cx| this.on_trash(&crate::Trash, w, cx)))
+                }),
+            )
+    }
+
+    fn rate_menu(&mut self, rating: i32, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::commands::item;
+        use lumen_ui::menu::Item as MenuItem;
+        let items = vec![
+            item(crate::Rate5).checked(rating == 5),
+            item(crate::Rate4).checked(rating == 4),
+            item(crate::Rate3).checked(rating == 3),
+            item(crate::Rate2).checked(rating == 2),
+            item(crate::Rate1).checked(rating == 1),
+            MenuItem::Separator,
+            item(crate::Rate0).checked(rating == 0),
+            item(crate::Reject).checked(rating < 0),
+        ];
+        lumen_ui::menu::open(window, at, items, cx);
+    }
+
+    fn viewer_more_menu(&mut self, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::commands::{item, item_as};
+        use lumen_ui::menu::Item as MenuItem;
+        let Some(it) = self.viewer.as_ref().and_then(|v| self.lib.get(&v.id)).cloned() else { return };
+        let strip = self.viewer.as_ref().is_some_and(|v| v.strip);
+        let image = !it.is_video();
+        let items = vec![
+            item(crate::ToggleStrip).checked(strip),
+            item(crate::ToggleZoom),
+            MenuItem::Separator,
+            item(crate::RotateLeft).enabled(image),
+            item(crate::RotateRight).enabled(image),
+            item(crate::CopyAdjustments).enabled(image),
+            item(crate::PasteAdjustments).enabled(image && self.org.clipboard.is_some()),
+            MenuItem::Separator,
+            item(crate::AddToAlbum).enabled(!self.org.albums.is_empty()),
+            item(crate::Keywords),
+            item_as(if it.hidden { "Unhide" } else { "Hide" }, crate::Hide),
+            MenuItem::Separator,
+            item(crate::ShowInFiles),
+            item(crate::OpenDefault),
+        ];
+        lumen_ui::menu::open(window, at, items, cx);
     }
 
     fn info_pane(&self, it: &library::Item, id: &str, area: Rect, cx: &mut Context<Self>) -> AnyElement {
@@ -790,6 +898,9 @@ impl Photos {
                 .child(div().text_size(px(12.)).text_color(rgb(dim)).child(library::when_label(it.capture_dt.as_deref())))
                 .into_any_element(),
         );
+        if let Some(h) = self.previews.map.get(id).map(|p| p.hist.clone()) {
+            body.push(histogram(&h).into_any_element());
+        }
         if let Some(m) = self.meta_section(it, cx) {
             body.push(m);
         }
@@ -875,20 +986,19 @@ impl Photos {
                     .into_any_element(),
             );
         }
-        if let Some(h) = self.previews.map.get(id).map(|p| p.hist.clone()) {
-            body.push(div().flex().flex_col().gap(px(4.)).child(div().text_size(px(11.)).text_color(rgb(dim)).child("Histogram")).child(histogram(&h)).into_any_element());
-        }
         div()
             .id("v-info-pane")
             .absolute()
             .top(px(area.y))
-            .right_0()
-            .bottom(px(INSET))
+            .right(px(10.))
+            .bottom(px(10.))
             .w(px(INFO_W))
-            .bg(rgb(pal().sidebar_bg))
-            .rounded(px(PANE_RADIUS))
+            .text_color(rgb(pal().text))
+            .bg(rgb(pal().popover_bg))
+            .rounded(px(14.))
             .border_1()
             .border_color(rgba(pal().hairline))
+            .shadow_lg()
             .overflow_y_scroll()
             .occlude()
             .p(px(16.))
