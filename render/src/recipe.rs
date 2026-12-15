@@ -50,6 +50,52 @@ fn one() -> f32 {
     1.0
 }
 
+/// Physical film simulation (the server's `FilmSpec`; see `crate::film`). Exposure and white
+/// balance act before the film, the other sliders on the print; LUT, halation and bloom don't
+/// apply.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilmSpec {
+    pub stock: String,
+    /// None: the stock's own print paper
+    pub paper: Option<String>,
+    pub auto_exposure: bool,
+    /// negative over/under exposure, stops (the print is re-balanced)
+    pub negative_ev: f32,
+    /// print exposure, stops
+    pub print_ev: f32,
+    /// enlarger filtration shift from neutral, Kodak CC (+Y bluer, +M greener print)
+    pub y_filter: f32,
+    pub m_filter: f32,
+    pub contrast: f32,
+    pub couplers: f32,
+    pub halation: f32,
+    pub grain: f32,
+    pub grain_size: f32,
+    /// long edge of the frame on film, mm
+    pub format_mm: f32,
+}
+
+impl Default for FilmSpec {
+    fn default() -> Self {
+        FilmSpec {
+            stock: "kodak_portra_400".into(),
+            paper: None,
+            auto_exposure: true,
+            negative_ev: 0.0,
+            print_ev: 0.0,
+            y_filter: 0.0,
+            m_filter: 0.0,
+            contrast: 1.0,
+            couplers: 1.0,
+            halation: 1.0,
+            grain: 1.0,
+            grain_size: 1.0,
+            format_mm: 36.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Recipe {
@@ -98,6 +144,7 @@ pub struct Recipe {
     pub hsl: Vec<f32>,
     pub crop: Crop,
     pub lut: Option<LutSpec>,
+    pub film: Option<FilmSpec>,
     pub export: ExportSpec,
     /// Fields this build doesn't know (a newer server's): kept so a save doesn't drop them.
     #[serde(flatten)]
@@ -151,6 +198,7 @@ impl Default for Recipe {
             hsl: vec![0.0; 24],
             crop: Crop::default(),
             lut: None,
+            film: None,
             export: ExportSpec::default(),
             extra: serde_json::Map::new(),
         }

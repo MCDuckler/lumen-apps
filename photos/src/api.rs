@@ -607,6 +607,11 @@ pub fn base_image(id: &str) -> Result<Vec<u8>> {
     get_bytes(&format!("/api/photos/{id}/base"), 64 << 20)
 }
 
+/// The film simulation's base: the same frame as `base_image`, linear ProPhoto, 16-bit PNG.
+pub fn base_linear(id: &str) -> Result<Vec<u8>> {
+    get_bytes(&format!("/api/photos/{id}/base_linear"), 96 << 20)
+}
+
 /// A Hald CLUT (PNG) by name.
 pub fn lut_png(name: &str) -> Result<Vec<u8>> {
     let enc: String = name

@@ -1,0 +1,9 @@
+{
+ "input": "chart.in.f32",
+ "w": 64,
+ "h": 48,
+ "film": "kodak_vision3_500t",
+ "paper": "kodak_2383",
+ "exposure_ev": 0.0,
+ "spatial": true
+}

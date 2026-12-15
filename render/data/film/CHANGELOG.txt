@@ -1,0 +1,7 @@
+Derived from spektrafilm profiles (commit 3bb2c2d) by render/tools/film_bake.py:
+- negative films and print papers only; values rounded to 6 decimals
+- per-film tc LUT (hanatos2025 spectral upsampling x film sensitivity, window adaptation,
+  input gamut compression) precomputed as <stock>.tc.f32 (little-endian f32, N x N x 3)
+- paper density curves evaluated from the fitted model (morph inactive)
+- colour matrices, illuminant spectra, dichroic filters and the CAM16-UCS output chroma
+  table precomputed with colour-science

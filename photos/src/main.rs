@@ -39,7 +39,7 @@ actions!(
         SheetCancel, RotateLeft, RotateRight, CopyAdjustments, PasteAdjustments, Cull, ToggleStrip, ToggleUnrated,
         ExportPhotos, CopyPhotos, SetWallpaper, OpenDefault, PublishAlbum, CopyGalleryLink, OpenGallery, SyncGallery,
         GalleryQr, Unpublish, Search, Keywords, ToggleRatings, ToggleSidebar, ShowShortcuts, GoBack, GoForward,
-        ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, EditInWeb, CropMode, AdjustDates, ToggleStacks, KeepOnlyInBurst,
+        ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, EditInWeb, CropMode, LooksMode, AdjustDates, ToggleStacks, KeepOnlyInBurst,
         PresetApply, PresetUpdate, PresetApplyLinked, PresetRename, PresetDelete
     ]
 );
@@ -1145,6 +1145,16 @@ impl Photos {
         }
         let to = if self.cropping() { editor::Tab::Adjust } else { editor::Tab::Crop };
         self.set_edit_tab(to, cx)
+    }
+    fn on_looks_mode(&mut self, _: &LooksMode, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.editing() {
+            if self.viewer.is_none() {
+                self.open_selected(cx);
+            }
+            self.start_edit(cx);
+        }
+        let looks = self.editor.as_ref().is_some_and(|e| e.tab == editor::Tab::Looks);
+        self.set_edit_tab(if looks { editor::Tab::Adjust } else { editor::Tab::Looks }, cx)
     }
     fn on_compare_edit(&mut self, _: &CompareEdit, _: &mut Window, cx: &mut Context<Self>) {
         if self.editing() {

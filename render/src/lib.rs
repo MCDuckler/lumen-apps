@@ -11,6 +11,7 @@
 //! output beside them and fails on visible differences.
 
 pub mod blur;
+pub mod film;
 pub mod lut;
 pub mod overlay;
 pub mod recipe;
@@ -156,13 +157,13 @@ fn table(t: &[f32], x: f32) -> f32 {
 }
 
 #[inline]
-fn srgb_to_linear(s: f32) -> f32 {
+pub(crate) fn srgb_to_linear(s: f32) -> f32 {
     let s = s.max(0.0);
     if s <= 1.0 { table(&transfer().to_lin, s) } else { srgb_to_linear_exact(s) }
 }
 
 #[inline]
-fn linear_to_srgb(l: f32) -> f32 {
+pub(crate) fn linear_to_srgb(l: f32) -> f32 {
     let l = l.max(0.0);
     if l <= 1.0 { table(&transfer().to_srgb, l.sqrt()) } else { linear_to_srgb_exact(l) }
 }

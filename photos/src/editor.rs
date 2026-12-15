@@ -11,9 +11,10 @@ use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, Context, MouseButton, Mou
 use lumen_ui::controls::{capsule, capsule_button, symbol, tip};
 use lumen_ui::theme::pal;
 use p3k_render::overlay::{leak_params, LeakParams, Rgba8};
-use p3k_render::{lut::Lut, recipe::hex_rgb, recipe::rgb_hex, Image, Recipe};
+use p3k_render::film::{FilmPipeline, LinearImage};
+use p3k_render::{lut::Lut, recipe::hex_rgb, recipe::rgb_hex, recipe::FilmSpec, Image, Recipe};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const PANEL_W: f32 = 300.;
@@ -185,6 +186,42 @@ pub static FIELDS: &[Field] = &[
     field!(dehaze, "Dehaze", Detail, None, -1.0, 1.0, 0.0, Percent),
 ];
 
+/// Fields film mode does itself (its grain, halation and the print's glow): hidden while a
+/// film is on.
+const FILM_REPLACES: &[&str] = &["grain_amount", "grain_size", "grain_roughness", "halation_amount", "halation_radius", "bloom_amount", "bloom_threshold", "bloom_radius"];
+
+/// A film-mode slider (the recipe's `film` block), shown in Looks while a film is on.
+pub struct FilmField {
+    pub label: &'static str,
+    min: f32,
+    max: f32,
+    def: f32,
+    show: fn(f32) -> String,
+    get: fn(&FilmSpec) -> f32,
+    set: fn(&mut FilmSpec, f32),
+}
+
+fn signed(n: i32) -> String {
+    if n > 0 { format!("+{n}") } else { n.to_string() }
+}
+
+fn ev(v: f32) -> String {
+    format!("{}{:.2}", if v > 0.005 { "+" } else { "" }, v)
+}
+
+pub static FILM_FIELDS: &[FilmField] = &[
+    FilmField { label: "Print Exposure", min: -2.0, max: 2.0, def: 0.0, show: ev, get: |f| f.print_ev, set: |f, v| f.print_ev = (v * 100.0).round() / 100.0 },
+    // +Y filtration prints bluer, +M greener: the sliders read the other way round
+    FilmField { label: "Warmth", min: -40.0, max: 40.0, def: 0.0, show: |v| signed(v.round() as i32), get: |f| -f.y_filter, set: |f, v| f.y_filter = -v.round() },
+    FilmField { label: "Tint", min: -40.0, max: 40.0, def: 0.0, show: |v| signed(v.round() as i32), get: |f| -f.m_filter, set: |f, v| f.m_filter = -v.round() },
+    FilmField { label: "Negative Exposure", min: -3.0, max: 3.0, def: 0.0, show: ev, get: |f| f.negative_ev, set: |f, v| f.negative_ev = (v * 100.0).round() / 100.0 },
+    FilmField { label: "Contrast", min: 0.5, max: 1.6, def: 1.0, show: |v| signed(((v - 1.0) * 100.0).round() as i32), get: |f| f.contrast, set: |f, v| f.contrast = (v * 100.0).round() / 100.0 },
+    FilmField { label: "Colour Interaction", min: 0.0, max: 2.0, def: 1.0, show: |v| ((v * 100.0).round() as i32).to_string(), get: |f| f.couplers, set: |f, v| f.couplers = (v * 100.0).round() / 100.0 },
+    FilmField { label: "Halation", min: 0.0, max: 4.0, def: 1.0, show: |v| ((v * 100.0).round() as i32).to_string(), get: |f| f.halation, set: |f, v| f.halation = (v * 100.0).round() / 100.0 },
+    FilmField { label: "Grain", min: 0.0, max: 2.0, def: 1.0, show: |v| ((v * 100.0).round() as i32).to_string(), get: |f| f.grain, set: |f, v| f.grain = (v * 100.0).round() / 100.0 },
+    FilmField { label: "Grain Size", min: 0.5, max: 3.0, def: 1.0, show: |v| format!("{v:.2}×"), get: |f| f.grain_size, set: |f, v| f.grain_size = (v * 100.0).round() / 100.0 },
+];
+
 /// The 8 hue bands of Colour Mix and the B&W mixer (the server's order).
 const BANDS: [(&str, u32); 8] = [
     ("Red", 0xff453a),
@@ -237,6 +274,8 @@ pub enum Knob {
     Straighten,
     /// Tone-curve point 0..4 (output level at input 0, ¼, ½, ¾, 1).
     Curve(usize),
+    /// A film-mode slider (FILM_FIELDS)
+    Film(usize),
 }
 
 impl Knob {
@@ -247,6 +286,7 @@ impl Knob {
             Knob::LookAmount => (0.0, 1.0, 1.0),
             Knob::Straighten => (-45.0, 45.0, 0.0),
             Knob::Curve(i) => (0.0, 1.0, i as f32 * 0.25),
+            Knob::Film(i) => (FILM_FIELDS[i].min, FILM_FIELDS[i].max, FILM_FIELDS[i].def),
             _ => (-1.0, 1.0, 0.0),
         }
     }
@@ -260,6 +300,7 @@ impl Knob {
             Knob::LookAmount => r.lut.as_ref().map(|l| l.amount).unwrap_or(1.0),
             Knob::Straighten => r.straighten,
             Knob::Curve(i) => r.tone_curve.get(i).copied().unwrap_or(i as f32 * 0.25),
+            Knob::Film(i) => r.film.as_ref().map(|f| (FILM_FIELDS[i].get)(f)).unwrap_or(FILM_FIELDS[i].def),
         }
     }
 
@@ -291,6 +332,11 @@ impl Knob {
                     r.tone_curve = Recipe::default().tone_curve;
                 }
                 r.tone_curve[i] = (v * 1000.0).round() / 1000.0;
+            }
+            Knob::Film(i) => {
+                if let Some(f) = r.film.as_mut() {
+                    (FILM_FIELDS[i].set)(f, v);
+                }
             }
         }
     }
@@ -370,7 +416,10 @@ fn track_colours(k: Knob) -> Option<Vec<u32>> {
         Knob::Hsl(b, 0) => Some((0..=4).map(|i| hue(centre(b) - 30.0 + i as f32 * 15.0)).collect()),
         Knob::Hsl(b, 1) => Some(vec![0x8e8e93, hue(centre(b))]),
         Knob::Hsl(b, _) => Some(vec![0x000000, hue(centre(b)), 0xffffff]),
-        Knob::Bw(_) | Knob::LookAmount | Knob::Straighten | Knob::Curve(_) => None,
+        // Warmth: blue → amber; Tint: green → magenta
+        Knob::Film(1) => Some(vec![0x3d7bff, 0xb8c6d8, 0xffb347]),
+        Knob::Film(2) => Some(vec![0x34c759, 0xb8b8b8, 0xe040c8]),
+        Knob::Bw(_) | Knob::LookAmount | Knob::Straighten | Knob::Curve(_) | Knob::Film(_) => None,
     }
 }
 
@@ -448,6 +497,25 @@ pub struct Editor {
     /// Overlay assets by "kind/name" (None: loading or missing) and the choices.
     assets: HashMap<String, Option<Arc<Rgba8>>>,
     overlay_names: Option<Option<(Vec<String>, Vec<String>)>>,
+    /// Film mode: the linear base (loaded the first time a film recipe shows), its copy at
+    /// the screen size, and the simulation's stage cache.
+    pub film_base: Option<Arc<FilmBase>>,
+    film_work: Option<Arc<LinearImage>>,
+    film_pipe: Arc<Mutex<FilmPipeline>>,
+    film_loading: bool,
+}
+
+/// The film simulation's input: `/base_linear` and the frame's meter reading.
+pub struct FilmBase {
+    pub lin: LinearImage,
+    pub auto_ev: f64,
+}
+
+/// What a render needs for film mode.
+struct FilmJob {
+    base: Arc<FilmBase>,
+    work: Option<Arc<LinearImage>>,
+    pipe: Arc<Mutex<FilmPipeline>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -491,6 +559,10 @@ impl Editor {
             crop_drag: None,
             assets: HashMap::new(),
             overlay_names: None,
+            film_base: None,
+            film_work: None,
+            film_pipe: Arc::new(Mutex::new(FilmPipeline::default())),
+            film_loading: false,
         }
     }
 
@@ -565,14 +637,29 @@ fn stamp_font() -> Option<&'static [u8]> {
     FONT.get_or_init(|| std::fs::read(p3k_render::overlay::STAMP_FONT).ok()).as_deref()
 }
 
-fn render_job(base: Arc<Image>, work: Option<Arc<Image>>, le: usize, recipe: Recipe, lut: Option<Arc<Lut>>, ov: Ov) -> (Arc<Image>, Rendered) {
+fn render_job(base: Arc<Image>, work: Option<Arc<Image>>, le: usize, recipe: Recipe, lut: Option<Arc<Lut>>, ov: Ov, film: Option<FilmJob>) -> (Arc<Image>, Option<Arc<LinearImage>>, Rendered) {
     // the base scaled as the server scales it for a preview (same pixels in, same look out)
     let size = p3k_render::resize::thumbnail_size(base.w, base.h, le);
     let work = match work {
         Some(w) if (w.w, w.h) == size => w,
         _ => Arc::new(base.thumbnail(le)),
     };
-    let out = p3k_render::render(&work, &recipe, lut.as_deref());
+    // film mode: the simulation on the linear base at the same size, then the rest on the print
+    let mut film_work = None;
+    let film_out = match (recipe.film.is_some(), film) {
+        (true, Some(f)) => {
+            let lsize = p3k_render::resize::thumbnail_size(f.base.lin.w, f.base.lin.h, le);
+            let lw = match f.work {
+                Some(w) if (w.w, w.h) == lsize => w,
+                _ => Arc::new(f.base.lin.thumbnail(le)),
+            };
+            let out = f.pipe.lock().ok().and_then(|mut p| p3k_render::film::render_recipe(&lw, 1, &recipe, f.base.auto_ev, &mut p));
+            film_work = Some(lw);
+            out
+        }
+        _ => None,
+    };
+    let out = film_out.unwrap_or_else(|| p3k_render::render(&work, &recipe, lut.as_deref()));
     let mut rgb8 = out.to_rgb8();
     p3k_render::sharpen::output(&mut rgb8, out.w, out.h, recipe.sharpening);
     if let Some((leak, amount, p)) = &ov.leak {
@@ -593,7 +680,7 @@ fn render_job(base: Arc<Image>, work: Option<Arc<Image>>, le: usize, recipe: Rec
     }
     let frame = image::RgbaImage::from_raw(out.w as u32, out.h as u32, bgra).expect("frame size");
     let img = Arc::new(RenderImage::new([image::Frame::new(frame)]));
-    (work, Rendered { img, size: (out.w as u32, out.h as u32), hist })
+    (work, film_work, Rendered { img, size: (out.w as u32, out.h as u32), hist })
 }
 
 // ------------------------------------------------------------------ session
@@ -769,6 +856,15 @@ impl Photos {
             Some(Hover::Lut(name)) => {
                 let amount = r.lut.as_ref().map(|l| l.amount).unwrap_or(1.0);
                 r.lut = Some(p3k_render::recipe::LutSpec { name: name.clone(), amount });
+                r.film = None;
+            }
+            Some(Hover::Film(stock)) => {
+                let mut f = r.film.clone().unwrap_or_default();
+                if f.stock != *stock {
+                    f.stock = stock.clone();
+                    f.paper = None;
+                }
+                r.film = Some(f);
             }
             Some(Hover::Preset(id)) => {
                 if let Some(p) = self.looks.presets.iter().flatten().find(|p| p.id == *id) {
@@ -805,6 +901,9 @@ impl Photos {
         }
         if was_crop || tab == Tab::Crop {
             self.render_edit(cx);
+        }
+        if tab == Tab::Looks {
+            self.load_film_base(cx);
         }
         cx.notify();
     }
@@ -937,12 +1036,19 @@ impl Photos {
         e.again = false;
         let (id, le, work) = (e.id.clone(), e.want_le, e.work.clone());
         let need_before = e.before.is_none();
+        let film = match (&recipe.film, &e.film_base) {
+            (Some(_), Some(b)) => Some(FilmJob { base: b.clone(), work: e.film_work.clone(), pipe: e.film_pipe.clone() }),
+            _ => None,
+        };
+        if recipe.film.is_some() && e.film_base.is_none() {
+            self.load_film_base(cx);
+        }
         cx.spawn(async move |this, cx| {
             let b2 = base.clone();
-            let (work, shown) = cx.background_executor().spawn(async move { render_job(b2, work, le, recipe, lut, ov) }).await;
+            let (work, film_work, shown) = cx.background_executor().spawn(async move { render_job(b2, work, le, recipe, lut, ov, film) }).await;
             let before = if need_before {
                 let w = work.clone();
-                Some(cx.background_executor().spawn(async move { render_job(base, Some(w), le, Recipe::default(), None, Ov::default()).1 }).await)
+                Some(cx.background_executor().spawn(async move { render_job(base, Some(w), le, Recipe::default(), None, Ov::default(), None).2 }).await)
             } else {
                 None
             };
@@ -953,6 +1059,9 @@ impl Photos {
                 };
                 e.busy = false;
                 e.work = Some(work);
+                if film_work.is_some() {
+                    e.film_work = film_work;
+                }
                 if let Some(old) = e.shown.replace(shown) {
                     cx.drop_image(old.img, None);
                 }
@@ -963,6 +1072,43 @@ impl Photos {
                 }
                 if e.again {
                     t.render_edit(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Loads the film simulation's linear base (once per photo) and meters it; renders again
+    /// when it arrives.
+    pub fn load_film_base(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = self.editor.as_mut() else { return };
+        if e.film_base.is_some() || e.film_loading {
+            return;
+        }
+        e.film_loading = true;
+        let id = e.id.clone();
+        cx.spawn(async move |this, cx| {
+            let id2 = id.clone();
+            let got = cx
+                .background_executor()
+                .spawn(async move {
+                    let bytes = api::base_linear(&id2).map_err(|e| e.to_string())?;
+                    let lin = LinearImage::from_png(&bytes)?;
+                    let auto_ev = p3k_render::film::auto_exposure_ev(&lin.px, lin.w, lin.h);
+                    Ok::<_, String>(FilmBase { lin, auto_ev })
+                })
+                .await;
+            let _ = this.update(cx, |t, cx| {
+                let Some(e) = t.editor.as_mut().filter(|e| e.id == id) else { return };
+                e.film_loading = false;
+                match got {
+                    Ok(b) => {
+                        e.film_base = Some(Arc::new(b));
+                        t.render_edit(cx);
+                        t.film_base_arrived(cx);
+                    }
+                    Err(err) => t.toast(format!("Couldn't load the film base: {err}"), false, cx),
                 }
                 cx.notify();
             });
@@ -1441,7 +1587,8 @@ impl Photos {
                 }
                 g => {
                     let on = |key: &str| FIELDS.iter().find(|f| f.key == key).is_some_and(|f| ((f.get)(r) - f.def).abs() > 1e-4);
-                    for (i, f) in FIELDS.iter().enumerate().filter(|(_, f)| f.group == g && f.needs.is_none_or(|n| on(n))) {
+                    let film = r.film.is_some();
+                    for (i, f) in FIELDS.iter().enumerate().filter(|(_, f)| f.group == g && f.needs.is_none_or(|n| on(n)) && !(film && FILM_REPLACES.contains(&f.key))) {
                         if let Some(p) = f.part {
                             rows.push(div().pt(px(4.)).text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(dim)).child(p.to_uppercase()).into_any_element());
                         }
@@ -1679,6 +1826,17 @@ impl Photos {
         let dragging = e.drag.as_ref().map(|d| d.knob);
         let n = (Knob::LookAmount.get(&r) * 100.0).round() as i32;
         self.slider_row_text(Knob::LookAmount, "Amount", n.to_string(), &r, dragging, None, cx)
+    }
+
+    pub fn film_row(&self, i: usize, r: &Recipe, dragging: Option<Knob>, cx: &mut Context<Self>) -> AnyElement {
+        let k = Knob::Film(i);
+        let label = (FILM_FIELDS[i].show)(k.get(r));
+        self.slider_row_text(k, FILM_FIELDS[i].label, label, r, dragging, None, cx)
+    }
+
+    /// The slider being dragged, if any.
+    pub fn edit_dragging(&self) -> Option<Knob> {
+        self.editor.as_ref().and_then(|e| e.drag.as_ref().map(|d| d.knob))
     }
 
     fn field_row(&self, i: usize, r: &Recipe, dragging: Option<Knob>, cx: &mut Context<Self>) -> AnyElement {

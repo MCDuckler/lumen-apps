@@ -1,0 +1,11 @@
+{
+ "input": "photo.in.f32",
+ "w": 293,
+ "h": 196,
+ "film": "kodak_portra_400",
+ "paper": "kodak_portra_endura",
+ "exposure_ev": 1.0,
+ "y_filter_shift": 8.0,
+ "m_filter_shift": -5.0,
+ "print_exposure": 1.3
+}

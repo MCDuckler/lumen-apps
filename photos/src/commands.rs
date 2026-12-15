@@ -50,6 +50,7 @@ pub static COMMANDS: &[Cmd] = &[
     cmd!(EditPhoto, "Edit", "Photo", ["e"]),
     cmd!(AdjustDates, "Adjust Date & Time…", "Photo", ["ctrl-shift-d"]),
     cmd!(CropMode, "Crop & Straighten", "Photo", ["c"]),
+    cmd!(LooksMode, "Looks & Film", "Photo", ["l"]),
     cmd!(CompareEdit, "Show Original While Editing", "Photo", ["m", "\\"]),
     cmd!(EditInWeb, "Edit in Photoshopper Web", "Photo", []),
     cmd!(Favorite, "Favourite", "Photo", ["."]),

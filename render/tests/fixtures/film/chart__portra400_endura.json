@@ -1,0 +1,8 @@
+{
+ "input": "chart.in.f32",
+ "w": 64,
+ "h": 48,
+ "film": "kodak_portra_400",
+ "paper": "kodak_portra_endura",
+ "exposure_ev": 0.0
+}

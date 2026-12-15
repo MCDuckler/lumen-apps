@@ -1,0 +1,8 @@
+{
+ "input": "chart.in.f32",
+ "w": 64,
+ "h": 48,
+ "film": "fujifilm_c200",
+ "paper": "fujifilm_crystal_archive_typeii",
+ "exposure_ev": 0.0
+}

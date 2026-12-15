@@ -30,6 +30,8 @@ pub enum Filter {
 pub enum Hover {
     Lut(String),
     Preset(i64),
+    /// a film stock (film simulation)
+    Film(String),
 }
 
 /// The looks catalogue (loaded once per app run) and this photo's thumbnails.
@@ -44,6 +46,10 @@ pub struct Looks {
     key: String,
     pub lut_thumbs: HashMap<String, Arc<RenderImage>>,
     pub preset_thumbs: HashMap<i64, Arc<RenderImage>>,
+    pub film_thumbs: HashMap<String, Arc<RenderImage>>,
+    /// The linear base, small, for film thumbnails, and their own stage cache.
+    film_small: Option<(String, Arc<p3k_render::film::LinearImage>, f64)>,
+    film_pipe: Arc<std::sync::Mutex<p3k_render::film::FilmPipeline>>,
     queued: HashSet<String>,
     /// Hald CLUTs fetched for thumbnails / hover, most recent last (a few kept).
     luts: Vec<(String, Arc<Lut>)>,
@@ -146,7 +152,7 @@ impl Photos {
     /// The recipe looks are previewed on: the current one without its look.
     fn look_base(&self) -> Option<(String, Recipe)> {
         let e = self.editor.as_ref()?;
-        let r = Recipe { lut: None, ..e.recipe.clone() };
+        let r = Recipe { lut: None, film: None, ..e.recipe.clone() };
         Some((format!("{}:{}", e.id, serde_json::to_string(&r).unwrap_or_default()), r))
     }
 
@@ -155,7 +161,7 @@ impl Photos {
         let Some((key, _)) = self.look_base() else { return };
         if key != self.looks.key {
             self.looks.key = key;
-            for (_, i) in self.looks.lut_thumbs.drain().chain(self.looks.preset_thumbs.drain().map(|(k, v)| (k.to_string(), v))) {
+            for (_, i) in self.looks.lut_thumbs.drain().chain(self.looks.preset_thumbs.drain().map(|(k, v)| (k.to_string(), v))).chain(self.looks.film_thumbs.drain()) {
                 cx.drop_image(i, None);
             }
             self.looks.queued.clear();
@@ -179,7 +185,57 @@ impl Photos {
                 s
             }
         };
-        // next job: presets first, then the film looks shown
+        // next job: film stocks first (once the linear base is here), presets, then film looks
+        let film_base = e.film_base.clone();
+        if let Some(fb) = film_base {
+            let fsmall = match &self.looks.film_small {
+                Some((id, s, ev)) if *id == e.id => Some((s.clone(), *ev)),
+                _ => {
+                    let s = Arc::new(fb.lin.thumbnail(THUMB_LE));
+                    self.looks.film_small = Some((e.id.clone(), s.clone(), fb.auto_ev));
+                    Some((s, fb.auto_ev))
+                }
+            };
+            let next_film = p3k_render::film::STOCK_NAMES.iter().map(|(n, _)| n.to_string()).find(|n| !self.looks.film_thumbs.contains_key(n) && !self.looks.queued.contains(&format!("~{n}")));
+            if let (Some(stock), Some((lin, auto_ev))) = (next_film, fsmall) {
+                let tag = format!("~{stock}");
+                self.looks.queued.insert(tag);
+                self.looks.running = true;
+                // the photo's film settings (if any) on this stock, its own paper
+                let mut recipe = base_recipe.clone();
+                let mut f = e.recipe.film.clone().unwrap_or_default();
+                if f.stock != stock {
+                    f.paper = None;
+                }
+                f.stock = stock.clone();
+                recipe.film = Some(f);
+                let pipe = self.looks.film_pipe.clone();
+                cx.spawn(async move |this, cx| {
+                    let got = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let mut p = pipe.lock().ok()?;
+                            let out = p3k_render::film::render_recipe(&lin, 2, &recipe, auto_ev, &mut p)?;
+                            let frame = image::RgbaImage::from_raw(out.w as u32, out.h as u32, out.to_bgra8())?;
+                            Some(Arc::new(RenderImage::new([image::Frame::new(frame)])))
+                        })
+                        .await;
+                    let _ = this.update(cx, |t, cx| {
+                        t.looks.running = false;
+                        if t.looks.key != key {
+                            return t.look_thumbs(cx);
+                        }
+                        if let Some(im) = got {
+                            t.looks.film_thumbs.insert(stock, im);
+                        }
+                        t.run_look_thumbs(cx);
+                        cx.notify();
+                    });
+                })
+                .detach();
+                return;
+            }
+        }
         let next_preset = self.looks.presets.iter().flatten().find(|p| !self.looks.preset_thumbs.contains_key(&p.id) && !self.looks.queued.contains(&format!("#{}", p.id))).cloned();
         let next_lut = self.looks.shown().into_iter().find(|n| !self.looks.lut_thumbs.contains_key(n) && !self.looks.queued.contains(n));
         let (tag, recipe, lut_name) = match (next_preset, next_lut) {
@@ -255,6 +311,46 @@ impl Photos {
         self.preview_changed(cx);
     }
 
+    /// Film mode on a stock (keeping the photo's film settings), or off.
+    pub fn apply_film(&mut self, stock: Option<String>, cx: &mut Context<Self>) {
+        let Some(e) = self.editor.as_mut() else { return };
+        e.hover = None;
+        self.edit_set(
+            |r| match stock {
+                Some(s) => {
+                    let mut f = r.film.clone().unwrap_or_default();
+                    if f.stock != s {
+                        f.stock = s;
+                        f.paper = None;
+                    }
+                    // a LUT stays in the recipe, paused (the film ignores it); Remove brings it back
+                    r.film = Some(f);
+                }
+                None => r.film = None,
+            },
+            cx,
+        );
+    }
+
+    /// The print paper (None: the stock's own).
+    pub fn set_film_paper(&mut self, paper: Option<String>, cx: &mut Context<Self>) {
+        self.edit_set(
+            |r| {
+                if let Some(f) = r.film.as_mut() {
+                    f.paper = paper.filter(|p| Some(p) != p3k_render::film::default_paper(&f.stock).as_ref());
+                }
+            },
+            cx,
+        );
+    }
+
+    /// The film base arrived: film thumbnails can render now.
+    pub fn film_base_arrived(&mut self, cx: &mut Context<Self>) {
+        if self.editor.as_ref().is_some_and(|e| e.tab == crate::editor::Tab::Looks) {
+            self.look_thumbs(cx);
+        }
+    }
+
     pub fn apply_look(&mut self, name: Option<String>, cx: &mut Context<Self>) {
         let amount = self.editor.as_ref().and_then(|e| e.recipe.lut.as_ref()).map(|l| l.amount).unwrap_or(1.0);
         if let (Some(n), Some(l)) = (&name, name.as_deref().and_then(|n| self.looks.lut(n))) {
@@ -262,7 +358,16 @@ impl Photos {
                 e.add_lut(n.clone(), l);
             }
         }
-        self.edit_set(move |r| r.lut = name.map(|name| p3k_render::recipe::LutSpec { name, amount }), cx);
+        // picking a LUT look while a film is on: the LUT takes over (undo brings the film back)
+        self.edit_set(
+            move |r| {
+                if name.is_some() {
+                    r.film = None;
+                }
+                r.lut = name.map(|name| p3k_render::recipe::LutSpec { name, amount });
+            },
+            cx,
+        );
         if let Some(e) = self.editor.as_mut() {
             e.hover = None;
         }
@@ -475,12 +580,15 @@ impl Photos {
         let mut out: Vec<AnyElement> = Vec::new();
         let Some(e) = self.editor.as_ref() else { return out };
         let current = e.recipe.lut.clone();
+        let paused = e.recipe.film.is_some();
         let linked = e.linked_preset();
         let hover = e.hover.clone();
         let dim = pal().text_dim;
         let tile_w = ((PANEL_W - 30.0 - 8.0 * (COLS as f32 - 1.0)) / COLS as f32).floor();
         let aspect = e.image().map(|r| r.size.1 as f32 / r.size.0.max(1) as f32).unwrap_or(0.66).clamp(0.5, 1.5);
         let tile_h = tile_w * aspect;
+
+        out.extend(self.film_el(tile_w, tile_h, cx));
 
         // the look in use, with its amount
         let look_label = current.as_ref().map(|l| label(&l.name)).unwrap_or_else(|| "None".into());
@@ -489,7 +597,15 @@ impl Photos {
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(div().flex_1().flex().flex_col().child(div().text_size(px(11.)).text_color(rgb(dim)).child("FILM LOOK")).child(div().text_size(px(13.)).truncate().child(look_label)))
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .child(div().text_size(px(11.)).text_color(rgb(dim)).child("FILM LOOK"))
+                        .child(div().text_size(px(13.)).truncate().when(paused && current.is_some(), |d| d.text_color(rgb(dim))).child(look_label))
+                        .when(paused && current.is_some(), |d| d.child(div().text_size(px(11.)).text_color(rgb(dim)).child("Paused while a film simulation is on"))),
+                )
                 .when(current.is_some(), |d| {
                     d.child(
                         div()
@@ -509,7 +625,7 @@ impl Photos {
                 })
                 .into_any_element(),
         );
-        if current.is_some() {
+        if current.is_some() && !paused {
             out.push(self.look_amount_slider(cx));
         }
 
@@ -586,6 +702,108 @@ impl Photos {
                         }
                     }))
                     .on_click(cx.listener(move |this, _, _, cx| this.apply_look(Some(a1.clone()), cx)))
+                    .into_any_element(),
+            );
+        }
+        out.push(grid(tiles));
+        out
+    }
+
+    /// Film simulation: the stocks as tiles, and while one is on its paper and sliders.
+    fn film_el(&mut self, tile_w: f32, tile_h: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        use p3k_render::film::{default_paper, label as film_label, PAPER_NAMES as PAPERS, STOCK_NAMES as STOCKS};
+        let mut out: Vec<AnyElement> = Vec::new();
+        let Some(e) = self.editor.as_ref() else { return out };
+        let r = e.recipe.clone();
+        let hover = e.hover.clone();
+        let loading = e.film_base.is_none();
+        let dim = pal().text_dim;
+        let film = r.film.clone();
+        out.push(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .child(div().text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Film Simulation"))
+                        .child(div().text_size(px(11.)).text_color(rgb(dim)).child(match &film {
+                            Some(f) => format!("{} on {}", film_label(&f.stock), film_label(&f.paper.clone().or_else(|| default_paper(&f.stock)).unwrap_or_default())),
+                            None => "Exposed on a negative, printed on paper".into(),
+                        })),
+                )
+                .when(film.is_some(), |d| {
+                    d.child(
+                        div()
+                            .id("fs-off")
+                            .px(px(8.))
+                            .h(px(22.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .text_size(px(11.))
+                            .text_color(rgb(dim))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgba(pal().hover)))
+                            .child("Remove")
+                            .on_click(cx.listener(|this, _, _, cx| this.apply_film(None, cx))),
+                    )
+                })
+                .into_any_element(),
+        );
+        if let Some(f) = &film {
+            // paper
+            let cur = f.paper.clone().or_else(|| default_paper(&f.stock)).unwrap_or_default();
+            out.push(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(5.))
+                    .children(PAPERS.iter().enumerate().map(|(i, (n, l))| {
+                        let on = *n == cur;
+                        let name = n.to_string();
+                        div()
+                            .id(("fs-paper", i))
+                            .px(px(9.))
+                            .h(px(24.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .text_size(px(11.))
+                            .cursor_pointer()
+                            .when(on, |d| d.bg(rgb(pal().accent)).text_color(rgb(0xffffff)))
+                            .when(!on, |d| d.bg(rgba(pal().hover)))
+                            .child(*l)
+                            .on_click(cx.listener(move |this, _, _, cx| this.set_film_paper(Some(name.clone()), cx)))
+                    }))
+                    .into_any_element(),
+            );
+            let dragging = self.edit_dragging();
+            for i in 0..crate::editor::FILM_FIELDS.len() {
+                out.push(self.film_row(i, &r, dragging, cx));
+            }
+        }
+        if loading && (film.is_some() || hover.is_some()) {
+            out.push(div().text_size(px(12.)).text_color(rgb(dim)).child("Loading the film base…").into_any_element());
+        }
+        let mut tiles: Vec<AnyElement> = Vec::new();
+        for (i, (n, l)) in STOCKS.iter().enumerate() {
+            let name = n.to_string();
+            let thumb = self.looks.film_thumbs.get(*n).cloned();
+            let on = film.as_ref().is_some_and(|f| f.stock == *n);
+            let (h1, h2, a1) = (name.clone(), name.clone(), name.clone());
+            tiles.push(
+                self.tile(("fs-s", i), l.to_string(), thumb, tile_w, tile_h, on, hover == Some(Hover::Film(name.clone())), None, cx)
+                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                        let want = if *h { Some(Hover::Film(h1.clone())) } else { None };
+                        if *h || this.editor.as_ref().is_some_and(|e| e.hover == Some(Hover::Film(h2.clone()))) {
+                            this.set_hover(want, cx)
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.apply_film(Some(a1.clone()), cx)))
                     .into_any_element(),
             );
         }
