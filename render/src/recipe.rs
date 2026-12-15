@@ -92,6 +92,8 @@ pub struct Recipe {
     pub date_stamp: bool,
     pub date_stamp_text: Option<String>,
     pub rotation: i32,
+    /// Fine rotation, degrees clockwise (after `rotation`, before the crop).
+    pub straighten: f32,
     pub tone_curve: Vec<f32>,
     pub hsl: Vec<f32>,
     pub crop: Crop,
@@ -144,6 +146,7 @@ impl Default for Recipe {
             date_stamp: false,
             date_stamp_text: None,
             rotation: 0,
+            straighten: 0.0,
             tone_curve: vec![0.0, 0.25, 0.5, 0.75, 1.0],
             hsl: vec![0.0; 24],
             crop: Crop::default(),

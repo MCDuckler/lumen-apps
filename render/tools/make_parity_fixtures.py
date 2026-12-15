@@ -66,6 +66,8 @@ cases = {
     "halation": {"exposure": 0.5, "halation_amount": 0.7, "halation_radius": 0.6},
     "bloom": {"bloom_amount": 0.6, "bloom_threshold": 0.6, "bloom_radius": 0.5},
     "rotate_crop": {"rotation": 90, "crop": {"x": 0.1, "y": 0.2, "w": 0.7, "h": 0.6}},
+    "straighten": {"straighten": 7.5},
+    "straighten_crop": {"rotation": 270, "straighten": -12.0, "crop": {"x": 0.05, "y": 0.1, "w": 0.8, "h": 0.7}},
     "everything": {
         "exposure": 0.3, "contrast": 0.2, "wb_temp": 6200, "highlights": -0.3, "shadows": 0.3,
         "saturation": 0.1, "vibrance": 0.2, "dehaze": 0.2, "matte": 0.05,

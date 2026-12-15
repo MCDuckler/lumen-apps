@@ -657,6 +657,47 @@ pub fn rotate(img: Image, degrees: i32) -> Image {
     out
 }
 
+/// How much a straightened frame zooms in so its corners stay inside the photo.
+pub fn straighten_zoom(w: usize, h: usize, degrees: f32) -> f32 {
+    let a = (degrees as f64).abs().to_radians();
+    let (w, h) = (w as f64, h as f64);
+    (a.cos() + (w / h).max(h / w) * a.sin()) as f32
+}
+
+/// Turns the photo `degrees` clockwise about its centre, zoomed so the frame (same size) has
+/// no empty corners; bilinear (the server's `apply_straighten`).
+pub fn straighten(img: Image, degrees: f32) -> Image {
+    if degrees.abs() < 1e-3 {
+        return img;
+    }
+    let (w, h) = (img.w, img.h);
+    let k = straighten_zoom(w, h, degrees) as f64;
+    let t = (degrees as f64).to_radians();
+    let (c, s) = ((t.cos() / k) as f32, (t.sin() / k) as f32);
+    let (cx, cy) = ((w as f32 - 1.0) / 2.0, (h as f32 - 1.0) / 2.0);
+    let mut out = Image::new(w, h);
+    out.px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        let dy = y as f32 - cy;
+        for (x, o) in row.iter_mut().enumerate() {
+            let dx = x as f32 - cx;
+            let sx = c * dx + s * dy + cx;
+            let sy = -s * dx + c * dy + cy;
+            let (x0, y0) = (sx.floor(), sy.floor());
+            let (fx, fy) = (sx - x0, sy - y0);
+            let cl = |v: f32, n: usize| (v as i64).clamp(0, n as i64 - 1) as usize;
+            let (xa, xb, ya, yb) = (cl(x0, w), cl(x0 + 1.0, w), cl(y0, h), cl(y0 + 1.0, h));
+            let p = |xx: usize, yy: usize| img.px[yy * w + xx];
+            let (a, b, cc, d) = (p(xa, ya), p(xb, ya), p(xa, yb), p(xb, yb));
+            for ch in 0..3 {
+                let top = a[ch] * (1.0 - fx) + b[ch] * fx;
+                let bot = cc[ch] * (1.0 - fx) + d[ch] * fx;
+                o[ch] = top * (1.0 - fy) + bot * fy;
+            }
+        }
+    });
+    out
+}
+
 /// Python's round(): half to even.
 fn py_round(v: f32) -> i64 {
     let r = v.round();
@@ -685,7 +726,7 @@ pub fn crop(img: Image, c: &Crop) -> Image {
     out
 }
 
-/// What the stages before geometry leave: everything but rotation and crop. The editor
+/// What the stages before geometry leave: everything but rotation, straightening and crop. The editor
 /// renders this while a crop is being dragged (the crop box draws over the whole photo).
 pub fn render_tone(img: &Image, r: &Recipe, lut: Option<&lut::Lut>) -> Image {
     let ops = PixelOps::new(r, lut);
@@ -700,7 +741,7 @@ pub fn render_tone(img: &Image, r: &Recipe, lut: Option<&lut::Lut>) -> Image {
 /// film border, date stamp), resizing and output sharpening are not part of it.
 pub fn render(img: &Image, r: &Recipe, lut: Option<&lut::Lut>) -> Image {
     let out = render_tone(img, r, lut);
-    crop(rotate(out, r.rotation), &r.crop)
+    crop(straighten(rotate(out, r.rotation), r.straighten), &r.crop)
 }
 
 #[cfg(test)]
