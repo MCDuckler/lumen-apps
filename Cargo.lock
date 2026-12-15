@@ -3709,6 +3709,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "p3k-render"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "rayon",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

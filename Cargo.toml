@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["ui", "files", "settings", "photos"]
+members = ["ui", "files", "settings", "photos", "render"]
 
 [profile.release]
 debug = false
