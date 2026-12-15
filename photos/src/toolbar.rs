@@ -1,0 +1,208 @@
+//! The toolbar, with fixed slots so nothing moves when the view changes:
+//!
+//! ```text
+//! [sidebar] title / subtitle ……… [search] [Years·Months·All] [View ▾] [Share] [⋯]
+//! ```
+//! The level control is shown in the Library only. Layout, library scope, ratings on tiles
+//! and zoom moved into the View menu (they are view settings, not navigation), and every
+//! command is in the ⋯ app menu (Lumen has no app menus in its menu bar yet).
+
+use crate::{
+    commands::{self, COMMANDS, GROUPS},
+    layout::Arrange,
+    library::{Scope, Source},
+    sidebar::group,
+    Level, Photos, Status,
+};
+use gpui::{div, prelude::*, px, rgb, Context, MouseButton, Window};
+use lumen_ui::{
+    chrome,
+    controls::{capsule, capsule_button, tip},
+    menu::Item as MenuItem,
+    theme::*,
+};
+
+impl Photos {
+    pub fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let level = match self.level {
+            Level::Years => 0,
+            Level::Months => 1,
+            Level::All => 2,
+        };
+        let mut tb = chrome::toolbar();
+        if !self.sidebar_shown() {
+            tb = tb.child(div().pl(px(8.)).pr(px(4.)).child(chrome::traffic_lights(window)));
+        }
+        tb = tb
+            .child(
+                capsule("sidebar-toggle").child(
+                    capsule_button("sidebar-btn", "sidebar-show", true, false)
+                        .tooltip(tip(commands::tip_text(&crate::ToggleSidebar)))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .flex_shrink(1.)
+                    .child(chrome::title(self.place_name()).truncate())
+                    .child(div().text_size(px(11.)).text_color(rgb(pal().text_dim)).truncate().child(self.subtitle())),
+            )
+            .child(div().flex_1());
+        tb = match self.search_field() {
+            Some(f) => tb.child(f),
+            None => tb.child(
+                capsule("search").child(
+                    capsule_button("search-btn", "edit-find", true, false)
+                        .tooltip(tip(commands::tip_text(&crate::Search)))
+                        .on_click(cx.listener(|this, _, w, cx| this.open_search(w, cx))),
+                ),
+            ),
+        };
+        if self.scope == Scope::Library {
+            tb = tb.child(lumen_ui::controls::segmented_text(
+                "level",
+                &["Years", "Months", "All Photos"],
+                78.,
+                level,
+                {
+                    let l = cx.listener(|this: &mut Photos, i: &usize, _, cx| this.set_level([Level::Years, Level::Months, Level::All][*i], cx));
+                    move |i, w: &mut Window, cx: &mut gpui::App| l(&i, w, cx)
+                },
+                window,
+            ));
+        }
+        tb.child(
+            capsule("view-menu").child(
+                capsule_button("view-btn", "view-grid", true, false)
+                    .tooltip(tip("View Options"))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        this.view_menu(ev.position, w, cx)
+                    })),
+            ),
+        )
+        .child(
+            capsule("share").child(
+                capsule_button("share-btn", "document-send", !self.sel.is_empty() || self.viewer.is_some(), false)
+                    .tooltip(tip("Share"))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        this.share_menu(ev.position, w, cx)
+                    })),
+            ),
+        )
+        .child(
+            capsule("app-menu").child(
+                capsule_button("app-btn", "view-more-horizontal", true, false)
+                    .tooltip(tip("All Commands"))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        this.app_menu(ev.position, w, cx)
+                    })),
+            ),
+        )
+    }
+
+    /// Layout, library scope, ratings, zoom, sidebar.
+    pub fn view_menu(&mut self, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut items = Vec::new();
+        if self.scope == Scope::Library {
+            items.extend([
+                commands::item(crate::LevelYears).checked(self.level == Level::Years),
+                commands::item(crate::LevelMonths).checked(self.level == Level::Months),
+                commands::item(crate::LevelAll).checked(self.level == Level::All),
+                MenuItem::Separator,
+            ]);
+        }
+        let all = self.level == Level::All;
+        items.extend([
+            commands::item_as("Square Grid", crate::ArrangeSquare).checked(self.arrange == Arrange::Square).enabled(all),
+            commands::item_as("Justified Grid", crate::ArrangeJustified).checked(self.arrange == Arrange::Justified).enabled(all),
+            MenuItem::Separator,
+            commands::item_as("Both Libraries", crate::SourceAll).checked(self.source == Source::All),
+            commands::item_as("Camera Library", crate::SourceCamera).checked(self.source == Source::Camera),
+            commands::item_as("Pictures Folders", crate::SourcePictures).checked(self.source == Source::Pictures),
+            MenuItem::Separator,
+            commands::item(crate::ToggleRatings).checked(self.show_ratings),
+            commands::item(crate::ZoomIn).enabled(all),
+            commands::item(crate::ZoomOut).enabled(all),
+            MenuItem::Separator,
+            commands::item(crate::ToggleSidebar).checked(self.sidebar_shown()),
+            commands::item(crate::ShowShortcuts),
+        ]);
+        lumen_ui::menu::open(window, at, items, cx);
+    }
+
+    /// Every listed command, by group (the menu bar's menus, until Lumen has app menus).
+    pub fn app_menu(&mut self, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let items = GROUPS
+            .iter()
+            .map(|g| {
+                let rows = COMMANDS
+                    .iter()
+                    .filter(|c| c.group == *g)
+                    .map(|c| MenuItem::Action {
+                        label: c.title.into(),
+                        shortcut: c.keys.first().map(|k| commands::key_label(k).into()),
+                        action: (c.make)(),
+                        enabled: true,
+                        checked: false,
+                    })
+                    .collect();
+                MenuItem::sub(*g, rows)
+            })
+            .collect();
+        lumen_ui::menu::open(window, at, items, cx);
+    }
+
+    /// What is shown and selected: "2,915 photos · Camera library", "3 of 80 selected".
+    pub fn subtitle(&self) -> String {
+        if let Some(s) = self.search_subtitle() {
+            return s;
+        }
+        match &self.status {
+            Status::Starting => return "Starting the library…".into(),
+            Status::Loading(n) => return format!("Loading the library… {}", group(*n)),
+            Status::Offline(_) if self.lib.items.is_empty() => return "Offline".into(),
+            _ => {}
+        }
+        if let Some(v) = &self.viewer {
+            let dims = self.lib.get(&v.id).and_then(|i| Some(format!(" · {} × {}", i.w?, i.h?))).unwrap_or_default();
+            return format!("{} of {}{dims}", group(v.pos + 1), group(self.view.len()));
+        }
+        let n = self.view.len();
+        let videos = self.view.iter().filter(|&&i| self.lib.items[i].is_video()).count();
+        let what = if videos > 0 && videos < n {
+            format!("{} photos, {} videos", group(n - videos), group(videos))
+        } else if videos == n && n > 0 {
+            format!("{} {}", group(n), if n == 1 { "video" } else { "videos" })
+        } else {
+            format!("{} {}", group(n), if n == 1 { "photo" } else { "photos" })
+        };
+        let mut parts = vec![if self.sel.is_empty() { what } else { format!("{} of {what} selected", group(self.sel.len())) }];
+        if let Scope::Album(a) = self.scope {
+            if let Some(g) = self.gallery_of(a) {
+                parts.push(if g.live < g.total {
+                    format!("publishing {} of {}", group(g.live as usize), group(g.total as usize))
+                } else {
+                    "published".to_string()
+                });
+            }
+        }
+        if self.scope != Scope::Deleted {
+            match self.source {
+                Source::All => {}
+                Source::Camera => parts.push("Camera library".into()),
+                Source::Pictures => parts.push("Pictures folders".into()),
+            }
+        }
+        if std::env::var_os("LUMEN_PHOTOS_TRACE").is_some() {
+            let (imgs, mb) = self.thumbs.stats();
+            parts.push(format!("{imgs} thumbs, {mb} MB"));
+        }
+        parts.join(" · ")
+    }
+}

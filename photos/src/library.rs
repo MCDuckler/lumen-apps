@@ -124,7 +124,7 @@ impl Item {
 }
 
 /// The sidebar's collections.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Scope {
     Library,
     Favorites,
@@ -173,18 +173,18 @@ impl Scope {
     }
     pub fn symbol(self) -> &'static str {
         match self {
-            Scope::Library => "view-grid",
+            Scope::Library => "emblem-photos",
             Scope::Favorites => "emblem-favorite",
-            Scope::Videos => "media-playback-start",
-            Scope::Screenshots => "preferences-system",
-            Scope::Raw => "drive-harddisk",
-            Scope::Edited => "starred",
+            Scope::Videos => "camera-video",
+            Scope::Screenshots => "screenshot-recorded",
+            Scope::Raw => "camera-photo",
+            Scope::Edited => "document-edit",
             Scope::Rejected => "window-close",
-            Scope::Hidden => "view-more",
+            Scope::Hidden => "view-conceal",
             Scope::Deleted => "user-trash",
-            Scope::Duplicates => "edit-find",
+            Scope::Duplicates => "edit-copy",
             Scope::Imported => "folder-download",
-            Scope::Album(_) => "folder",
+            Scope::Album(_) => "folder-pictures",
         }
     }
 }

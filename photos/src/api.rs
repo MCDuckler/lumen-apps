@@ -218,6 +218,9 @@ pub struct Album {
     /// Galleries fed by it (>0: adding photos publishes them, deleting it takes the gallery down).
     #[serde(default)]
     pub published: i64,
+    /// The album's key photo (best rated, newest).
+    #[serde(default)]
+    pub cover_id: Option<String>,
 }
 
 fn send_json(method: &str, path: &str, body: &Value) -> Result<Value> {

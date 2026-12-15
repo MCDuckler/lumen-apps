@@ -196,18 +196,24 @@ impl Photos {
     // ------------------------------------------------------------------ share menu
 
     pub fn share_menu(&mut self, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.share_items();
+        lumen_ui::menu::open(window, at, items, cx);
+    }
+
+    /// Export, Copy, Wallpaper, Open: the Share menu (also a submenu of the photo menu).
+    pub fn share_items(&self) -> Vec<MenuItem> {
+        use crate::commands::{item, item_as};
         let ids = self.share_targets();
         let n = ids.len();
         let one = self.lib.get(ids.first().map(String::as_str).unwrap_or_default()).cloned();
         let image = one.as_ref().is_some_and(|i| !i.is_video());
-        let items = vec![
-            MenuItem::new(if n > 1 { format!("Export {n} Photos…") } else { "Export…".into() }, crate::ExportPhotos).key("Ctrl+Shift+E").enabled(n > 0),
-            MenuItem::new("Copy", crate::CopyPhotos).key("Ctrl+C").enabled(n > 0),
+        vec![
+            item_as(if n > 1 { format!("Export {n} Photos…") } else { "Export…".into() }, crate::ExportPhotos).enabled(n > 0),
+            item(crate::CopyPhotos).enabled(n > 0),
             MenuItem::Separator,
-            MenuItem::new("Set as Wallpaper", crate::SetWallpaper).enabled(n == 1 && image),
-            MenuItem::new("Open in Default App", crate::OpenDefault).enabled(n == 1 && one.as_ref().is_some_and(|i| i.path.is_some())),
-        ];
-        lumen_ui::menu::open(window, at, items, cx);
+            item(crate::SetWallpaper).enabled(n == 1 && image),
+            item(crate::OpenDefault).enabled(n == 1 && one.as_ref().is_some_and(|i| i.path.is_some())),
+        ]
     }
 
     /// Ctrl+C: one photo goes on the clipboard as a picture (its edit, 4096 px); several go

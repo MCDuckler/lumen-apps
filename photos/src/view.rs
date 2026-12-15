@@ -12,7 +12,7 @@ use gpui::{
 };
 use lumen_ui::{
     chrome,
-    controls::{capsule, capsule_button, placeholder, symbol, tip},
+    controls::symbol,
     theme::*,
 };
 use std::time::Instant;
@@ -33,223 +33,15 @@ fn lerp(a: Rect, b: Rect, t: f32) -> Rect {
 }
 
 impl Photos {
-    fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let row = |s: Scope, cx: &mut Context<Self>| {
-            let n = match s {
-                Scope::Duplicates => self.org.dups.as_ref().map_or(0, |g| g.len()),
-                Scope::Imported => 0,
-                _ => self.lib.count(s, self.source),
-            };
-            let idx = Scope::ALL.iter().position(|x| *x == s).unwrap_or(99);
-            chrome::sidebar_item(("scope", idx), s.symbol(), s.name(), self.scope == s)
-                .child(div().flex_none().text_size(px(11.)).text_color(rgb(pal().text_dim)).child(if n > 0 { group(n) } else { String::new() }))
-                .on_click(cx.listener(move |this, _, _, cx| this.set_scope(s, cx)))
-        };
-        chrome::sidebar_pane(window).child(
-            chrome::sidebar_scroll("sidebar")
-                .child(chrome::sidebar_section("Photos", true))
-                .child(row(Scope::Library, cx))
-                .child(chrome::sidebar_section("Collections", false))
-                .children([Scope::Favorites, Scope::Videos, Scope::Screenshots, Scope::Raw, Scope::Edited, Scope::Rejected].map(|s| row(s, cx)))
-                .child(chrome::sidebar_section("Other", false))
-                .child(row(Scope::Imported, cx))
-                .child(row(Scope::Duplicates, cx))
-                .children([Scope::Hidden, Scope::Deleted].map(|s| row(s, cx)))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .child(chrome::sidebar_section("Albums", false).flex_1())
-                        .child(
-                            div()
-                                .id("new-album")
-                                .mt(px(10.))
-                                .mr(px(14.))
-                                .size(px(20.))
-                                .rounded(px(5.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgba(pal().hover)))
-                                .child(symbol("list-add", 13., pal().text_dim))
-                                .tooltip(lumen_ui::controls::tip("New Album (Ctrl+N)"))
-                                .on_click(cx.listener(|this, _, _, cx| this.start_new_album(cx))),
-                        ),
-                )
-                .children(self.org.albums.iter().enumerate().map(|(i, a)| {
-                    let id = a.id;
-                    let current = self.scope == Scope::Album(id);
-                    chrome::sidebar_item(("album", i), "folder", a.name.clone(), current)
-                        .when(a.published > 0, |d| d.child(div().flex_none().child(symbol("emblem-shared", 12., pal().text_dim))))
-                        .child(div().flex_none().text_size(px(11.)).text_color(rgb(pal().text_dim)).child(if a.count > 0 { group(a.count) } else { String::new() }))
-                        .drag_over::<organize::Dragged>(|s, _, _, _| s.bg(rgba(pal().accent_drop)))
-                        .on_drop(cx.listener(move |this, d: &organize::Dragged, _, cx| {
-                            let ids = d.ids.borrow().clone();
-                            this.add_to_album(id, ids, cx);
-                        }))
-                        .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev, w, cx| this.album_menu(id, ev, w, cx)))
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_scope(Scope::Album(id), cx)))
-                }))
-                .when(self.share.galleries.as_ref().is_some_and(|g| !g.is_empty()), |d| d.child(chrome::sidebar_section("Galleries", false)))
-                .children(self.share.galleries.iter().flatten().enumerate().map(|(i, g)| {
-                    let album = g.album_id;
-                    let current = self.scope == Scope::Album(album);
-                    let n = if g.live < g.total { format!("{} / {}", group(g.live as usize), group(g.total as usize)) } else { group(g.live as usize) };
-                    chrome::sidebar_item(("gallery", i), "emblem-shared", g.title.clone(), current)
-                        .child(div().flex_none().text_size(px(11.)).text_color(rgb(pal().text_dim)).child(n))
-                        .tooltip(lumen_ui::controls::tip(g.url.clone()))
-                        .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev, w, cx| this.album_menu(album, ev, w, cx)))
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_scope(Scope::Album(album), cx)))
-                })),
-        )
-    }
-
-    fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let level = match self.level {
-            Level::Years => 0,
-            Level::Months => 1,
-            Level::All => 2,
-        };
-        let source = match self.source {
-            Source::All => 0,
-            Source::Camera => 1,
-            Source::Pictures => 2,
-        };
-        let tb = chrome::toolbar()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .child(chrome::title(self.place_name()))
-                    .child(div().text_size(px(11.)).text_color(rgb(pal().text_dim)).truncate().child(self.subtitle())),
-            )
-            .child(div().flex_1());
-        let searching = self.find.field.is_some();
-        let tb = match self.search_field() {
-            Some(f) => tb.child(f),
-            None => tb.child(
-                capsule("search").child(
-                    capsule_button("search-btn", "edit-find", true, false)
-                        .tooltip(tip("Search (Ctrl+F)"))
-                        .on_click(cx.listener(|this, _, w, cx| this.open_search(w, cx))),
-                ),
-            ),
-        };
-        let tb = if self.scope == Scope::Library && !searching {
-            tb.child(lumen_ui::controls::segmented_text(
-                "level",
-                &["Years", "Months", "All Photos"],
-                78.,
-                level,
-                {
-                    let l = cx.listener(|this: &mut Photos, i: &usize, _, cx| {
-                        this.set_level([Level::Years, Level::Months, Level::All][*i], cx)
-                    });
-                    move |i, w: &mut Window, cx: &mut gpui::App| l(&i, w, cx)
-                },
-                window,
-            ))
-        } else {
-            tb
-        };
-        tb.child(lumen_ui::controls::segmented_text(
-            "source",
-            &["All", "Camera", "Pictures"],
-            68.,
-            source,
-            {
-                let l = cx.listener(|this: &mut Photos, i: &usize, _, cx| this.set_source([Source::All, Source::Camera, Source::Pictures][*i], cx));
-                move |i, w: &mut Window, cx: &mut gpui::App| l(&i, w, cx)
-            },
-            window,
-        ))
-        .when(self.level == Level::All, |d| {
-            d.child(lumen_ui::controls::segmented(
-                "arrange",
-                &["view-grid", "view-queue"],
-                if self.arrange == Arrange::Square { 0 } else { 1 },
-                {
-                    let l = cx.listener(|this: &mut Photos, i: &usize, _, cx| {
-                        this.set_arrange(if *i == 0 { Arrange::Square } else { Arrange::Justified }, cx)
-                    });
-                    move |i, w: &mut Window, cx: &mut gpui::App| l(&i, w, cx)
-                },
-                window,
-            ))
-            .child(
-                capsule("share").child(
-                    capsule_button("share-btn", "document-send", !self.sel.is_empty(), false)
-                        .tooltip(tip("Share (Export, Copy, Wallpaper…)"))
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            let at = w.mouse_position();
-                            this.share_menu(at, w, cx)
-                        })),
-                ),
-            )
-            .child({
-                // log scale: equal slider steps feel like equal zoom steps
-                let (lo, hi) = (crate::MIN_TILE.ln(), crate::MAX_TILE.ln());
-                let v = (self.tile.ln() - lo) / (hi - lo);
-                let l = cx.listener(move |this: &mut Photos, v: &f32, _, cx| {
-                    let target = (lo + v * (hi - lo)).exp();
-                    let f = target / this.tile;
-                    this.zoom(f, None, cx);
-                });
-                lumen_ui::controls::slider("zoom", v, 90., window, move |v, w, cx| l(&v, w, cx))
-            })
-        })
-    }
-
-    /// The date range at the top of the view ("August 2026").
-    fn subtitle(&self) -> String {
-        if let Some(s) = self.search_subtitle() {
-            return s;
-        }
-        match &self.status {
-            Status::Starting => return "Starting the library…".into(),
-            Status::Loading(n) => return format!("Loading the library… {}", group(*n)),
-            Status::Offline(_) if self.lib.items.is_empty() => return "Offline".into(),
-            _ => {}
-        }
-        if let Scope::Album(a) = self.scope {
-            if let Some(g) = self.gallery_of(a) {
-                return if g.live < g.total {
-                    format!("Gallery · publishing {} of {}", group(g.live as usize), group(g.total as usize))
-                } else {
-                    format!("Gallery · {} online", group(g.live as usize))
-                };
-            }
-        }
-        let top = self.scroll_y() + TOOLBAR_H + 10.0;
-        let r = self.layout.visible(top, top + 1.0);
-        let pos = self.layout.rows[r.start.min(self.layout.rows.len().saturating_sub(1))..]
-            .iter()
-            .find_map(|row| match &row.kind {
-                RowKind::Tiles { first, .. } => Some(*first),
-                _ => None,
-            });
-        let Some(pos) = pos else { return String::new() };
-        let key = match self.level {
-            Level::All => self.item_at(pos).map(|i| i.month_key().to_string()),
-            _ => self.cards.get(pos).map(|c| c.key.get(..7).unwrap_or(&c.key).to_string()),
-        };
-        match (self.level, key) {
-            (Level::Years, Some(k)) => k.get(..4).unwrap_or("").to_string(),
-            (_, Some(k)) if !k.is_empty() => library::month_title(&k),
-            _ => String::new(),
-        }
-    }
-
     fn grid(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // The grid fills the main column; its size comes from the window (exact bounds are
         // measured below for pointer maths).
         let vs = window.viewport_size();
-        let (vw, vh) = (f32::from(vs.width) - INSET * 3. - SIDEBAR_W, f32::from(vs.height));
+        let side = if self.sidebar_shown() { SIDEBAR_W + INSET } else { 0. };
+        let (vw, vh) = (f32::from(vs.width) - INSET * 2. - side, f32::from(vs.height));
         let vp = self.viewport.get();
         if vp.w < 1.0 {
-            self.viewport.set(Rect { x: INSET * 2. + SIDEBAR_W, y: 0., w: vw, h: vh });
+            self.viewport.set(Rect { x: INSET + side, y: 0., w: vw, h: vh });
         }
         self.ensure_layout(vw, vh);
         let scale = window.scale_factor();
@@ -286,18 +78,24 @@ impl Photos {
                     } else {
                         library::day_title(&s.key, today)
                     };
+                    let place = if s.key.starts_with("imp:") || s.key.starts_with("dup:") { None } else { self.section_place(s.start, s.len) };
+                    let facts = match place {
+                        Some(p) => format!("{} · {}", p, group_photos(s.len)),
+                        None => group_photos(s.len),
+                    };
                     children.push(
                         div()
                             .absolute()
                             .left(px(16.))
+                            .right(px(16.))
                             .top(px(row.y))
                             .h(px(row.h))
                             .flex()
                             .items_end()
                             .gap(px(8.))
                             .pb(px(8.))
-                            .child(div().text_size(px(if months { 15. } else { 17. })).font_weight(gpui::FontWeight::BOLD).child(title))
-                            .child(div().text_size(px(12.)).text_color(rgb(pal().text_dim)).pb(px(1.)).child(group_photos(s.len)))
+                            .child(div().flex_none().text_size(px(if months { 15. } else { 17. })).font_weight(gpui::FontWeight::BOLD).child(title))
+                            .child(div().min_w_0().truncate().text_size(px(12.)).text_color(rgb(pal().text_dim)).pb(px(1.)).child(facts))
                             .into_any_element(),
                     );
                 }
@@ -402,9 +200,11 @@ impl Photos {
         let selected = self.sel.contains(&it.id);
         let cursor = self.cursor == Some(pos);
         let small = r.w < 70.0;
+        let show_ratings = self.show_ratings || self.viewer.as_ref().is_some_and(|v| v.cull);
         Some(
             div()
                 .id(("t", pos))
+                .group("tile")
                 .absolute()
                 .left(px(r.x))
                 .top(px(r.y + top))
@@ -425,18 +225,17 @@ impl Photos {
                     })
                     .when(it.favorite, |d| d.child(badge_row(false).child(symbol("emblem-favorite", 13., 0xffffff))))
                     .when(it.rating > 0, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .top(px(5.))
-                                .right(px(6.))
-                                .px(px(5.))
-                                .rounded_full()
-                                .bg(rgba(0x00000066))
-                                .text_size(px(10.))
-                                .text_color(rgb(0xffffff))
-                                .child("★".repeat(it.rating as usize)),
-                        )
+                        let stars = div()
+                            .absolute()
+                            .top(px(5.))
+                            .right(px(6.))
+                            .px(px(5.))
+                            .rounded_full()
+                            .bg(rgba(0x00000066))
+                            .text_size(px(10.))
+                            .text_color(rgb(0xffffff))
+                            .child("★".repeat(it.rating as usize));
+                        d.child(if show_ratings { stars } else { stars.opacity(0.).group_hover("tile", |s| s.opacity(1.)) })
                     })
                 })
                 .when(selected, |d| {
@@ -498,21 +297,21 @@ impl Photos {
                         .absolute()
                         .left_0()
                         .right_0()
-                        .top_0()
-                        .h(px(80.))
-                        .rounded_t(px(14.))
-                        .bg(gpui::linear_gradient(180., gpui::linear_color_stop(rgba(0x00000080), 0.), gpui::linear_color_stop(rgba(0x00000000), 1.))),
+                        .bottom_0()
+                        .h(px((r.h * 0.45).clamp(70., 140.)))
+                        .rounded_b(px(14.))
+                        .bg(gpui::linear_gradient(0., gpui::linear_color_stop(rgba(0x000000a8), 0.), gpui::linear_color_stop(rgba(0x00000000), 1.))),
                 )
                 .child(
                     div()
                         .absolute()
-                        .left(px(14.))
-                        .top(px(10.))
+                        .left(px(16.))
+                        .bottom(px(12.))
                         .flex()
                         .flex_col()
                         .text_color(rgb(0xffffff))
-                        .child(div().text_size(px(if years { 26. } else { 17. })).font_weight(gpui::FontWeight::BOLD).child(title))
-                        .child(div().text_size(px(12.)).opacity(0.85).child(group_photos(card.count))),
+                        .child(div().text_size(px(if years { 28. } else { 19. })).font_weight(gpui::FontWeight::BOLD).child(title))
+                        .child(div().text_size(px(12.)).opacity(0.9).child(group_photos(card.count))),
                 )
                 .on_click(cx.listener(move |this, ev, _, cx| {
                     cx.stop_propagation();
@@ -522,35 +321,38 @@ impl Photos {
         )
     }
 
-    fn status_line(&self) -> String {
-        if let Some(n) = &self.notice {
-            return n.clone();
+}
+
+impl Photos {
+    /// Where a section's photos come from: the most common folder name among them, without
+    /// a leading import date ("2027-12-06 EllenTattoo" → "EllenTattoo"). None for a mix
+    /// without a majority or for date-only folders.
+    fn section_place(&self, start: usize, len: usize) -> Option<String> {
+        let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        let n = len.min(200);
+        for pos in start..start + n {
+            let Some(path) = self.item_at(pos).and_then(|i| i.path.as_deref()) else { continue };
+            let Some(dir) = std::path::Path::new(path).parent().and_then(|d| d.file_name()).and_then(|d| d.to_str()) else { continue };
+            *seen.entry(dir).or_default() += 1;
         }
-        if let Some(v) = &self.viewer {
-            let it = self.lib.get(&v.id);
-            let dims = it.and_then(|i| Some(format!(" · {} × {}", i.w?, i.h?))).unwrap_or_default();
-            return format!("{} of {}{dims}", group(v.pos + 1), group(self.view.len()));
+        let (dir, c) = seen.into_iter().max_by_key(|(_, c)| *c)?;
+        if c * 2 < n {
+            return None;
         }
-        if let Status::Offline(e) = &self.status {
-            return e.clone();
-        }
-        let n = self.view.len();
-        let videos = self.view.iter().filter(|&&i| self.lib.items[i].is_video()).count();
-        let mut s = if videos > 0 && videos < n {
-            format!("{} photos, {} videos", group(n - videos), group(videos))
-        } else if videos == n && n > 0 {
-            format!("{} videos", group(n))
-        } else {
-            group_photos(n)
-        };
-        if !self.sel.is_empty() {
-            s = format!("{} selected of {s}", group(self.sel.len()));
-        }
-        if std::env::var_os("LUMEN_PHOTOS_TRACE").is_some() {
-            let (imgs, mb) = self.thumbs.stats();
-            s = format!("{s} · {imgs} thumbs, {mb} MB");
-        }
-        s
+        let name = strip_date(dir);
+        // "4", "001": numbered card folders say nothing.
+        name.chars().any(|c| c.is_alphabetic()).then(|| name.to_string())
+    }
+}
+
+/// "2027-12-06 EllenTattoo" → "EllenTattoo"; "2026-08-29" → ""; "Screenshots" stays.
+fn strip_date(dir: &str) -> &str {
+    let b = dir.as_bytes();
+    let dated = b.len() >= 10 && b[..10].iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() });
+    if dated {
+        dir[10..].trim_start_matches([' ', '_', '-'])
+    } else {
+        dir
     }
 }
 
@@ -569,17 +371,89 @@ fn badge_row(bottom: bool) -> gpui::Div {
         .bg(gpui::linear_gradient(0., gpui::linear_color_stop(rgba(0x00000070), 0.), gpui::linear_color_stop(rgba(0x00000000), 1.)))
 }
 
-/// 12345 → "12,345".
-pub fn group(n: usize) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push(',');
+pub use crate::sidebar::group;
+
+/// A centred icon, title and hint for a view with nothing in it.
+fn empty_state(icon: &str, title: &str, hint: &str) -> AnyElement {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .pt(px(TOOLBAR_H))
+        .child(symbol(icon, 44., pal().text_dim))
+        .child(div().mt(px(6.)).text_size(px(17.)).font_weight(gpui::FontWeight::SEMIBOLD).child(title.to_string()))
+        .when(!hint.is_empty(), |d| d.child(div().max_w(px(360.)).text_center().text_size(px(13.)).text_color(rgb(pal().text_dim)).child(hint.to_string())))
+        .into_any_element()
+}
+
+impl Photos {
+    /// What an empty view says: still loading, nothing found (with what to try), or empty.
+    fn empty_view(&self) -> AnyElement {
+        let loading = match self.scope {
+            Scope::Duplicates => self.org.dups.is_none(),
+            Scope::Imported => self.org.imports.is_none(),
+            Scope::Album(a) => !self.org.members.contains_key(&a),
+            _ => false,
+        };
+        if loading {
+            return empty_state(self.scope.symbol(), &format!("Loading {}…", self.place_name()), "");
         }
-        out.push(c);
+        if self.find.searching() {
+            return empty_state("edit-find", "No Results", "Try a year (2025), a month (august), a camera (a7 iii), a rating (★4), “fav”, “video”, a keyword or a file name.");
+        }
+        let source_hint = match self.source {
+            Source::All => "",
+            Source::Camera => "Showing the camera library only (View › Both Libraries shows everything).",
+            Source::Pictures => "Showing the Pictures folders only (View › Both Libraries shows everything).",
+        };
+        let (icon, title, hint) = match self.scope {
+            Scope::Favorites => ("emblem-favorite", "No Favourites", "Press . on a photo to make it a favourite."),
+            Scope::Deleted => ("user-trash", "No Recently Deleted Items", "Deleted photos stay here for 30 days, then go to the system trash."),
+            Scope::Hidden => ("view-conceal", "No Hidden Items", "Hide a photo with Ctrl+L: it leaves the library but stays in its albums."),
+            Scope::Rejected => ("window-close", "No Rejected Photos", "Press X while culling to reject a photo."),
+            Scope::Duplicates => ("edit-copy", "No Duplicates", "No two photos in the library have the same content."),
+            Scope::Videos => ("camera-video", "No Videos", source_hint),
+            Scope::Screenshots => ("screenshot-recorded", "No Screenshots", source_hint),
+            Scope::Album(_) => ("folder-pictures", "This Album Is Empty", "Drag photos onto the album in the sidebar, or use Add to Album (Ctrl+Shift+A)."),
+            _ => ("emblem-photos", "No Photos", source_hint),
+        };
+        empty_state(icon, title, hint)
     }
-    out
+
+    /// An error or question under the toolbar, until dismissed or replaced.
+    fn notice_el(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let text = self.notice.clone()?;
+        Some(
+            div()
+                .mx(px(10.))
+                .mb(px(6.))
+                .px(px(12.))
+                .py(px(7.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .rounded(px(10.))
+                .bg(rgba((pal().danger << 8) | 0x26))
+                .text_size(px(12.))
+                .child(symbol("dialog-warning", 14., pal().danger))
+                .child(div().flex_1().min_w_0().child(text))
+                .child(
+                    div()
+                        .id("notice-close")
+                        .cursor_pointer()
+                        .child(symbol("window-close", 12., pal().text_dim))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.notice = None;
+                            this.confirm_trash = None;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
 }
 
 fn group_photos(n: usize) -> String {
@@ -592,16 +466,10 @@ impl Render for Photos {
         self.refresh_view();
         self.thumbs.begin_frame();
         let content = match (&self.status, self.lib.items.is_empty()) {
-            (Status::Starting, true) => placeholder("Starting the library…"),
-            (Status::Loading(n), true) => placeholder(format!("Loading the library… {}", group(*n))),
-            (Status::Offline(e), true) => placeholder(format!("Photos can't reach the library. {e}")),
-            _ if self.view.is_empty() && self.find.searching() => placeholder("No Results"),
-            _ if self.view.is_empty() => placeholder(match self.scope {
-                Scope::Favorites => "No Favourites",
-                Scope::Deleted => "No Recently Deleted Items",
-                Scope::Hidden => "No Hidden Items",
-                _ => "No Photos",
-            }),
+            (Status::Starting, true) => empty_state("emblem-photos", "Starting the library…", ""),
+            (Status::Loading(n), true) => empty_state("emblem-photos", "Loading the library…", &group_photos(*n)),
+            (Status::Offline(e), true) => empty_state("network-offline", "Photos can't reach the library", e),
+            _ if self.view.is_empty() => self.empty_view(),
             _ => self.grid(window, cx),
         };
         let viewer = self.viewer_el(window, cx);
@@ -681,7 +549,17 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_toggle_zoom))
             .on_action(cx.listener(Self::on_toggle_info))
             .on_action(cx.listener(Self::on_edit))
-            .child(self.sidebar(window, cx))
+            .on_action(cx.listener(Self::on_toggle_ratings))
+            .on_action(cx.listener(Self::on_toggle_sidebar))
+            .on_action(cx.listener(Self::on_show_shortcuts))
+            .on_action(cx.listener(Self::on_go_back))
+            .on_action(cx.listener(Self::on_go_forward))
+            .on_action(cx.listener(Self::on_arrange_square))
+            .on_action(cx.listener(Self::on_arrange_justified))
+            .on_action(cx.listener(Self::on_source_all))
+            .on_action(cx.listener(Self::on_source_camera))
+            .on_action(cx.listener(Self::on_source_pictures))
+            .when(self.sidebar_shown(), |d| d.child(self.sidebar(window, cx)))
             .child(
                 chrome::main_column()
                     .child(
@@ -691,11 +569,15 @@ impl Render for Photos {
                             .flex_1()
                             .min_h_0()
                             .child(content)
-                            .child(chrome::scroll_edge().child(self.toolbar(window, cx)).child(chrome::scroll_edge_fade()))
+                            .child(
+                                chrome::scroll_edge()
+                                    .child(self.toolbar(window, cx))
+                                    .children(self.notice_el(cx))
+                                    .child(chrome::scroll_edge_fade()),
+                            )
                             .children(viewer)
                             .children(toast),
-                    )
-                    .child(chrome::status_bar().child(div().flex_1().truncate().child(self.status_line()))),
+                    ),
             )
             .relative()
             .children(sheet)

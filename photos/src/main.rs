@@ -1,20 +1,23 @@
 //! Lumen Photos: the photo library on GPUI, with Photoshopper3000 as its engine.
 //!
-//! Plan: ../plans/photos.md. The look and window frame come from lumen-ui.
+//! Plans: ../plans/photos.md (built phases), ../plans/photos-complete.md (parity + UI revision). The look and window frame come from lumen-ui.
 
 mod api;
+mod commands;
 mod layout;
 mod library;
 mod organize;
 mod settings;
 mod share;
+mod sidebar;
+mod toolbar;
 mod find;
 mod search;
 mod thumbs;
 mod view;
 mod viewer;
 
-use gpui::{actions, prelude::*, App, Context, FocusHandle, KeyBinding, ScrollHandle, Window};
+use gpui::{actions, prelude::*, App, Context, FocusHandle, ScrollHandle, Window};
 use layout::{Arrange, Dir, Layout, Rect};
 use library::{Item, Library, Scope, Source};
 use std::collections::{HashMap, HashSet};
@@ -29,7 +32,8 @@ actions!(
         AddToAlbum, RemoveFromAlbum, RenameAlbum, DeleteAlbum, Undo, Redo, ShowInFiles, TrashForce, SheetConfirm,
         SheetCancel, RotateLeft, RotateRight, CopyAdjustments, PasteAdjustments, Cull, ToggleStrip, ToggleUnrated,
         ExportPhotos, CopyPhotos, SetWallpaper, OpenDefault, PublishAlbum, CopyGalleryLink, OpenGallery, SyncGallery,
-        GalleryQr, Unpublish, Search, Keywords
+        GalleryQr, Unpublish, Search, Keywords, ToggleRatings, ToggleSidebar, ShowShortcuts, GoBack, GoForward,
+        ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures
     ]
 );
 
@@ -119,6 +123,13 @@ pub struct Photos {
     pub find: find::Find,
     /// Section keys per position when the view has its own grouping (duplicates).
     pub group_keys: Option<Vec<String>>,
+    pub show_ratings: bool,
+    sidebar_on: bool,
+    pub folded: Vec<String>,
+    pub counts: sidebar::Counts,
+    /// Places visited (Alt+← / Alt+→).
+    back: Vec<Scope>,
+    forward: Vec<Scope>,
     tx: futures::channel::mpsc::UnboundedSender<Msg>,
 }
 
@@ -168,6 +179,12 @@ impl Photos {
             share: Default::default(),
             find: Default::default(),
             group_keys: None,
+            show_ratings: saved.ratings,
+            sidebar_on: saved.sidebar,
+            folded: saved.folded.clone(),
+            counts: Default::default(),
+            back: Vec::new(),
+            forward: Vec::new(),
             tx,
         };
         // Messages from the workers and the event stream, applied on the UI thread.
@@ -296,10 +313,30 @@ impl Photos {
     }
 
     fn settings(&self) -> settings::Settings {
-        settings::Settings { size: self.win_size, arrange: self.arrange, tile: self.tile, source: self.source }
+        settings::Settings {
+            size: self.win_size,
+            arrange: self.arrange,
+            tile: self.tile,
+            source: self.source,
+            ratings: self.show_ratings,
+            sidebar: self.sidebar_on,
+            folded: self.folded.clone(),
+        }
     }
 
-    fn remember(&mut self) {
+    pub fn sidebar_shown(&self) -> bool {
+        self.sidebar_on
+    }
+
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_on = !self.sidebar_on;
+        self.layout_key = None;
+        self.viewport.set(Rect::default());
+        self.remember();
+        cx.notify();
+    }
+
+    pub fn remember(&mut self) {
         self.save_due = Some(Instant::now() + Duration::from_secs(1));
     }
 
@@ -636,6 +673,16 @@ impl Photos {
         if s == self.scope {
             return;
         }
+        self.back.push(self.scope);
+        if self.back.len() > 50 {
+            self.back.remove(0);
+        }
+        self.forward.clear();
+        self.go_to(s, cx);
+    }
+
+    /// Shows `s` without touching the back/forward history.
+    fn go_to(&mut self, s: Scope, cx: &mut Context<Self>) {
         self.scope = s;
         self.viewer = None;
         match s {
@@ -1156,6 +1203,48 @@ impl Photos {
         }
         self.open_selected(cx)
     }
+    fn on_toggle_ratings(&mut self, _: &ToggleRatings, _: &mut Window, cx: &mut Context<Self>) {
+        self.show_ratings = !self.show_ratings;
+        self.remember();
+        cx.notify();
+    }
+    fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_sidebar(cx)
+    }
+    fn on_show_shortcuts(&mut self, _: &ShowShortcuts, _: &mut Window, cx: &mut Context<Self>) {
+        self.org.sheet = Some(organize::Sheet::Shortcuts);
+        cx.notify();
+    }
+    fn on_go_back(&mut self, _: &GoBack, _: &mut Window, cx: &mut Context<Self>) {
+        if self.viewer_open() {
+            return self.close_viewer(cx);
+        }
+        if let Some(s) = self.back.pop() {
+            self.forward.push(self.scope);
+            self.go_to(s, cx);
+        }
+    }
+    fn on_go_forward(&mut self, _: &GoForward, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(s) = self.forward.pop() {
+            self.back.push(self.scope);
+            self.go_to(s, cx);
+        }
+    }
+    fn on_arrange_square(&mut self, _: &ArrangeSquare, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_arrange(Arrange::Square, cx)
+    }
+    fn on_arrange_justified(&mut self, _: &ArrangeJustified, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_arrange(Arrange::Justified, cx)
+    }
+    fn on_source_all(&mut self, _: &SourceAll, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_source(Source::All, cx)
+    }
+    fn on_source_camera(&mut self, _: &SourceCamera, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_source(Source::Camera, cx)
+    }
+    fn on_source_pictures(&mut self, _: &SourcePictures, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_source(Source::Pictures, cx)
+    }
     fn on_close(&mut self, _: &Close, window: &mut Window, _: &mut Context<Self>) {
         settings::save(&self.settings());
         window.remove_window();
@@ -1172,73 +1261,11 @@ macro_rules! rate_actions {
 }
 rate_actions!(Rate0 => 0, Rate1 => 1, Rate2 => 2, Rate3 => 3, Rate4 => 4, Rate5 => 5);
 
-fn bind_keys(cx: &mut App) {
-    let c = Some("Photos");
-    cx.bind_keys([
-        KeyBinding::new("ctrl-a", SelectAll, c),
-        KeyBinding::new("escape", Deselect, c),
-        KeyBinding::new("up", Up, c),
-        KeyBinding::new("down", Down, c),
-        KeyBinding::new("left", Left, c),
-        KeyBinding::new("right", Right, c),
-        KeyBinding::new("shift-up", SelectUp, c),
-        KeyBinding::new("shift-down", SelectDown, c),
-        KeyBinding::new("shift-left", SelectLeft, c),
-        KeyBinding::new("shift-right", SelectRight, c),
-        KeyBinding::new("ctrl-=", ZoomIn, c),
-        KeyBinding::new("ctrl-+", ZoomIn, c),
-        KeyBinding::new("ctrl--", ZoomOut, c),
-        KeyBinding::new("ctrl-1", LevelYears, c),
-        KeyBinding::new("ctrl-2", LevelMonths, c),
-        KeyBinding::new("ctrl-3", LevelAll, c),
-        KeyBinding::new("ctrl-j", ToggleArrange, c),
-        KeyBinding::new(".", Favorite, c),
-        KeyBinding::new("ctrl-l", Hide, c),
-        KeyBinding::new("x", Reject, c),
-        KeyBinding::new("0", Rate0, c),
-        KeyBinding::new("1", Rate1, c),
-        KeyBinding::new("2", Rate2, c),
-        KeyBinding::new("3", Rate3, c),
-        KeyBinding::new("4", Rate4, c),
-        KeyBinding::new("5", Rate5, c),
-        KeyBinding::new("delete", Trash, c),
-        KeyBinding::new("shift-delete", TrashForce, c),
-        KeyBinding::new("ctrl-n", NewAlbum, c),
-        KeyBinding::new("ctrl-shift-e", ExportPhotos, c),
-        KeyBinding::new("ctrl-f", Search, c),
-        KeyBinding::new("ctrl-shift-k", Keywords, c),
-        KeyBinding::new("ctrl-c", CopyPhotos, c),
-        KeyBinding::new("[", RotateLeft, c),
-        KeyBinding::new("]", RotateRight, c),
-        KeyBinding::new("ctrl-shift-c", CopyAdjustments, c),
-        KeyBinding::new("ctrl-shift-v", PasteAdjustments, c),
-        KeyBinding::new("ctrl-k", Cull, c),
-        KeyBinding::new("f", ToggleStrip, c),
-        KeyBinding::new("u", ToggleUnrated, c),
-        KeyBinding::new("ctrl-shift-a", AddToAlbum, c),
-        KeyBinding::new("ctrl-z", Undo, c),
-        KeyBinding::new("ctrl-shift-z", Redo, c),
-        KeyBinding::new("ctrl-y", Redo, c),
-        KeyBinding::new("enter", SheetConfirm, Some("PhotosSheet")),
-        KeyBinding::new("escape", SheetCancel, Some("PhotosSheet")),
-        KeyBinding::new("ctrl-backspace", Trash, c),
-        KeyBinding::new("ctrl-r", Restore, c),
-        KeyBinding::new("enter", Open, c),
-        KeyBinding::new("space", Open, c),
-        KeyBinding::new("ctrl-w", Close, c),
-        KeyBinding::new("z", ToggleZoom, c),
-        KeyBinding::new("ctrl-i", ToggleInfo, c),
-        KeyBinding::new("i", ToggleInfo, c),
-        KeyBinding::new("e", EditPhoto, c),
-        KeyBinding::new("ctrl-q", Quit, None),
-    ]);
-}
-
 fn main() {
     let saved = settings::load();
     let (w, h) = saved.size;
     lumen_ui::app::application().run(move |cx: &mut App| {
-        bind_keys(cx);
+        commands::bind_keys(cx);
         lumen_ui::app::init(cx);
         lumen_ui::menu::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());

@@ -99,6 +99,8 @@ pub enum Sheet {
     /// The gallery link as a QR code: `width`² modules, row-major, true = dark.
     GalleryQr { title: String, url: String, width: usize, dark: Vec<bool> },
     Keywords { ids: Vec<String>, input: Entity<TextInput>, _sub: Subscription },
+    /// Every shortcut, by group (from the command table).
+    Shortcuts,
 }
 
 #[derive(Default)]
@@ -559,6 +561,7 @@ impl Photos {
         let Some(sheet) = self.org.sheet.take() else { return };
         self.org.focus_next = Some(self.focus.clone());
         match sheet {
+            Sheet::Shortcuts => {}
             Sheet::NewAlbum { input, ids, .. } => {
                 let name = input.read(cx).text().trim().to_string();
                 if name.is_empty() {
@@ -660,39 +663,57 @@ impl Photos {
         let ids = self.selected_ids();
         let all_fav = ids.iter().all(|id| self.lib.get(id).is_some_and(|i| i.favorite));
         let deleted = self.scope == Scope::Deleted;
+        use crate::commands::{item, item_as};
+        let in_album = matches!(self.scope, Scope::Album(_));
+        let editable = !it.is_video();
         let mut items = vec![
-            MenuItem::new("Open", Open).key("Enter").enabled(n == 1),
-            MenuItem::new("Get Info", ToggleInfo).key("I").enabled(n == 1),
-            MenuItem::new("Edit in Photoshopper", EditPhoto).key("E").enabled(n == 1 && !it.is_video()),
+            item(Open).enabled(n == 1),
+            item(ToggleInfo).enabled(n == 1),
+            item_as("Edit in Photoshopper", EditPhoto).enabled(n == 1 && editable),
             MenuItem::Separator,
         ];
         if deleted {
-            items.push(MenuItem::new("Recover", Restore).key("Ctrl+R"));
+            items.push(item(Restore));
         } else {
+            let rating = if n == 1 { it.rating } else { -2 };
             items.extend([
-                MenuItem::new(if all_fav { "Unfavourite" } else { "Favourite" }, Favorite).key("."),
-                MenuItem::new(if self.scope == Scope::Rejected { "Unreject" } else { "Reject" }, Reject).key("X"),
-                MenuItem::new(if self.scope == Scope::Hidden { "Unhide" } else { "Hide" }, Hide).key("Ctrl+L"),
+                MenuItem::sub(
+                    "Rate",
+                    vec![
+                        item(Rate5).checked(rating == 5),
+                        item(Rate4).checked(rating == 4),
+                        item(Rate3).checked(rating == 3),
+                        item(Rate2).checked(rating == 2),
+                        item(Rate1).checked(rating == 1),
+                        MenuItem::Separator,
+                        item(Rate0).checked(rating == 0),
+                    ],
+                ),
+                item_as(if all_fav { "Unfavourite" } else { "Favourite" }, Favorite),
+                item_as(if self.scope == Scope::Rejected { "Unreject" } else { "Reject" }, Reject),
+                item_as(if self.scope == Scope::Hidden { "Unhide" } else { "Hide" }, Hide),
                 MenuItem::Separator,
-                MenuItem::new("New Album with Selection…", NewAlbum).key("Ctrl+N"),
-                MenuItem::new("Add to Album…", AddToAlbum).key("Ctrl+Shift+A").enabled(!self.org.albums.is_empty()),
-                MenuItem::new("Keywords…", crate::Keywords).key("Ctrl+Shift+K"),
+                item(AddToAlbum).enabled(!self.org.albums.is_empty()),
+                item(NewAlbum),
             ]);
-            if matches!(self.scope, Scope::Album(_)) {
-                items.push(MenuItem::new("Remove from Album", RemoveFromAlbum).key("Delete"));
+            if in_album {
+                items.push(item(RemoveFromAlbum).key("Delete"));
             }
-            let editable = !it.is_video();
             items.extend([
+                item(crate::Keywords),
                 MenuItem::Separator,
-                MenuItem::new("Rotate Left", RotateLeft).key("[").enabled(editable),
-                MenuItem::new("Rotate Right", RotateRight).key("]").enabled(editable),
-                MenuItem::new("Copy Adjustments", CopyAdjustments).key("Ctrl+Shift+C").enabled(n == 1 && editable),
-                MenuItem::new("Paste Adjustments", PasteAdjustments).key("Ctrl+Shift+V").enabled(self.org.clipboard.is_some() && editable),
+                MenuItem::sub("Share", self.share_items()),
+                MenuItem::Separator,
+                item(RotateLeft).enabled(editable),
+                item(RotateRight).enabled(editable),
+                item(CopyAdjustments).enabled(n == 1 && editable),
+                item(PasteAdjustments).enabled(self.org.clipboard.is_some() && editable),
             ]);
         }
-        items.extend([MenuItem::Separator, MenuItem::new("Show in Files", ShowInFiles).enabled(n == 1)]);
+        items.extend([MenuItem::Separator, item(ShowInFiles).enabled(n == 1)]);
         if !deleted {
-            items.extend([MenuItem::Separator, MenuItem::new(if n == 1 { "Delete Photo" } else { "Delete Photos" }, Trash).key(if matches!(self.scope, Scope::Album(_)) { "Shift+Delete" } else { "Delete" })]);
+            let label = if n == 1 { "Delete Photo" } else { "Delete Photos" };
+            items.extend([MenuItem::Separator, if in_album { item_as(label, TrashForce) } else { item_as(label, Trash) }]);
         }
         lumen_ui::menu::open(window, at, items, cx);
     }
@@ -853,6 +874,7 @@ impl Photos {
                 "Done",
                 false,
             ),
+            Sheet::Shortcuts => ("Keyboard Shortcuts".into(), shortcuts_body(), "Done", false),
             Sheet::GalleryQr { title, url, width, dark } => (
                 format!("“{title}”"),
                 qr_body(url, *width, dark.clone()),
@@ -882,7 +904,7 @@ impl Photos {
                 .child(
                     div()
                         .id("sheet")
-                        .w(px(380.))
+                        .w(px(if matches!(sheet, Sheet::Shortcuts) { 720. } else { 380. }))
                         .p(px(18.))
                         .flex()
                         .flex_col()
@@ -900,7 +922,7 @@ impl Photos {
                                 .flex()
                                 .justify_end()
                                 .gap(px(8.))
-                                .child(button("sheet-cancel", None, "Cancel").on_click(cx.listener(|this, _, _, cx| this.close_sheet(cx))))
+                                .when(!matches!(sheet, Sheet::Shortcuts), |d| d.child(button("sheet-cancel", None, "Cancel").on_click(cx.listener(|this, _, _, cx| this.close_sheet(cx)))))
                                 .when(!ok.is_empty(), |d| {
                                     let b = button_prominent("sheet-ok", None, ok.to_string());
                                     let b = if danger { b.bg(rgb(pal().danger)) } else { b };
@@ -911,6 +933,45 @@ impl Photos {
                 .into_any_element(),
         )
     }
+}
+
+/// Two columns of command groups, each row "title …… key".
+fn shortcuts_body() -> gpui::AnyElement {
+    use crate::commands::{key_label, COMMANDS, GROUPS};
+    let col = |groups: &[&str]| {
+        div().flex_1().flex().flex_col().gap(px(10.)).children(groups.iter().map(|g| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(div().text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(pal().text_dim)).child(g.to_string()))
+                .children(COMMANDS.iter().filter(|c| c.group == *g && !c.keys.is_empty()).map(|c| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .text_size(px(12.))
+                        .child(div().flex_1().truncate().child(c.title))
+                        .child(div().text_color(rgb(pal().text_dim)).child(c.keys.iter().take(2).map(|k| key_label(k)).collect::<Vec<_>>().join("   ")))
+                }))
+        }))
+    };
+    // Split the groups into two columns of about equal height (groups stay whole).
+    let rows = |g: &&str| 1 + COMMANDS.iter().filter(|c| c.group == *g && !c.keys.is_empty()).count();
+    let total: usize = GROUPS.iter().map(rows).sum();
+    let mut acc = 0;
+    let half = GROUPS.iter().position(|g| {
+        acc += rows(g);
+        acc * 2 >= total
+    }).map_or(GROUPS.len(), |i| i + 1);
+    div()
+        .id("shortcuts")
+        .max_h(px(560.))
+        .overflow_y_scroll()
+        .flex()
+        .gap(px(28.))
+        .child(col(&GROUPS[..half]))
+        .child(col(&GROUPS[half..]))
+        .into_any_element()
 }
 
 // ---------------------------------------------------------------------- drag
