@@ -511,7 +511,7 @@ impl Render for Menu {
             .overflow_hidden()
             .rounded(px(RADIUS))
             // A light veil over the glass; the hairline is Lumen's rim.
-            .bg(rgba(if glass::available() { pal().menu_glass } else { pal().menu_solid }))
+            .bg(rgba(if glass::on_lumen() { pal().menu_glass } else { pal().menu_solid }))
             .child(glass::region_of(RADIUS, glass::Material::Slab))
             .children(highlight)
             .child(div().absolute().top_0().left_0().w(px(w)).child(list));

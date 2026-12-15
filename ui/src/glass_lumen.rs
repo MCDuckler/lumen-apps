@@ -54,17 +54,64 @@ struct Attached {
 struct PerWindow {
     /// None until tried; Some(None) = no Lumen glass here.
     attached: Option<Option<Attached>>,
-    frame: Vec<Rect>,
+    /// This frame's regions, each with its place in paint order (see `next_seq`).
+    frame: Vec<(u32, Rect)>,
+    /// This frame's overlays (tooltips, popovers, sheets): place in paint order and
+    /// left, top, right, bottom.
+    occluders: Vec<(u32, [f32; 4])>,
+    /// Counts this frame's regions and occluders in prepaint, which runs in paint order for
+    /// the whole frame (tree, deferred draws, tooltip) before anything is painted.
+    seq: u32,
+}
+
+/// The next place in this frame's paint order (called in prepaint).
+fn next_seq(window: &Window) -> u32 {
+    WINDOWS.with(|w| {
+        let mut w = w.borrow_mut();
+        let pw = w.entry(Window::window_handle(window).window_id()).or_default();
+        // A window without a `layer` never flushes: don't let its frames pile up.
+        if pw.seq >= 20_000 {
+            pw.seq = 0;
+            pw.frame.clear();
+            pw.occluders.clear();
+        }
+        pw.seq += 1;
+        pw.seq
+    })
+}
+
+fn push(window: &Window, seq: u32, r: Rect) {
+    WINDOWS.with(|w| w.borrow_mut().entry(Window::window_handle(window).window_id()).or_default().frame.push((seq, r)));
 }
 
 thread_local! {
     static WINDOWS: RefCell<HashMap<WindowId, PerWindow>> = RefCell::new(HashMap::new());
+    /// Lumen's glass is attached (known after the first frame).
     static AVAILABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether attaching was tried yet.
+    static TRIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether Lumen draws control glass for this app (known after its first frame).
+use super::Mode;
+
+/// Whether control glass is drawn for this app: Lumen's, or painted by the app where there is
+/// no Lumen (known after its first frame; until then controls draw their solid look).
 pub fn available() -> bool {
-    AVAILABLE.with(|a| a.get())
+    on_lumen() || painted()
+}
+
+/// Whether Lumen draws glass for this app (controls, and behind menus).
+pub fn on_lumen() -> bool {
+    AVAILABLE.with(|a| a.get()) && matches!(super::mode(), Mode::Auto | Mode::Lumen)
+}
+
+/// Whether the app paints control glass itself: asked for, or no Lumen here.
+fn painted() -> bool {
+    match super::mode() {
+        Mode::Painted => true,
+        Mode::Auto => TRIED.with(|t| t.get()) && !AVAILABLE.with(|a| a.get()),
+        Mode::Lumen | Mode::Solid => false,
+    }
 }
 
 /// An invisible element filling its parent that registers the parent's bounds as control
@@ -77,11 +124,10 @@ pub fn region(radius: f32) -> AnyElement {
 /// it under the surface, frosted from what is below, the parent window included).
 pub fn region_of(radius: f32, material: Material) -> AnyElement {
     canvas(
-        |_, _, _| (),
-        move |bounds: Bounds<Pixels>, _, window: &mut Window, _| {
+        |_, window: &mut Window, _| next_seq(window),
+        move |bounds: Bounds<Pixels>, seq, window: &mut Window, _| {
             let Some((x, y, w, h, radius)) = clipped(window, f32::from(bounds.origin.x), f32::from(bounds.origin.y), f32::from(bounds.size.width), f32::from(bounds.size.height), radius) else { return };
-            let r = Rect { x, y, w, h, radius, material, interact: None, group: 0, shimmer: 0.0 };
-            WINDOWS.with(|w| w.borrow_mut().entry(Window::window_handle(window).window_id()).or_default().frame.push(r));
+            push(window, seq, Rect { x, y, w, h, radius, material, interact: None, group: 0, shimmer: 0.0 });
         },
     )
     // Pinned to the corner: an absolute child without an inset starts after the parent's
@@ -98,8 +144,8 @@ pub fn region_of(radius: f32, material: Material) -> AnyElement {
 /// tells Lumen where the pointer light is. Without Lumen glass it paints a soft highlight.
 pub fn region_live(radius: f32, material: Material, key: gpui::SharedString) -> AnyElement {
     canvas(
-        |_, _, _| (),
-        move |bounds: Bounds<Pixels>, _, window: &mut Window, _| {
+        |_, window: &mut Window, _| next_seq(window),
+        move |bounds: Bounds<Pixels>, seq, window: &mut Window, _| {
             let f = crate::interact::step(window, &key, bounds);
             let group = crate::interact::with(window, &key, |c| c.group);
             let grow = 2.0 * f.press;
@@ -124,14 +170,39 @@ pub fn region_live(radius: f32, material: Material, key: gpui::SharedString) -> 
                 group,
                 shimmer: f.shimmer,
             };
-            if !available() {
-                let a = (0.035 * f.hover + 0.07 * f.press).min(0.12);
-                if a > 0.002 {
-                    window.paint_quad(gpui::fill(bounds, gpui::rgba(0xffffff00 | (a * 255.0) as u32)).corner_radii(gpui::px(radius)));
+            if painted() {
+                if material == Material::Control {
+                    super::paint_grown(window, bounds, radius, f);
                 }
+                return;
             }
-            WINDOWS.with(|w| w.borrow_mut().entry(Window::window_handle(window).window_id()).or_default().frame.push(r));
+            push(window, seq, r);
         },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
+}
+
+/// An invisible element filling its parent that marks the parent as an overlay painted over
+/// the app's controls (a tooltip, a popover, a sheet). Lumen draws control glass above the
+/// surface, where nothing the app paints can cover it, so the glass of every control painted
+/// before this overlay and touching it is left out while the overlay is there; controls on
+/// the overlay itself (painted after it) keep theirs. Put it inside the overlay's `.relative()`
+/// box (the opaque part, not a transparent margin).
+pub fn occluder() -> AnyElement {
+    canvas(
+        |bounds: Bounds<Pixels>, window: &mut Window, _| {
+            let seq = next_seq(window);
+            let (x, y, w, h) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y), f32::from(bounds.size.width), f32::from(bounds.size.height));
+            if let Some((x, y, w, h, _)) = clipped(window, x, y, w, h, 0.0) {
+                let id = Window::window_handle(window).window_id();
+                WINDOWS.with(|ws| ws.borrow_mut().entry(id).or_default().occluders.push((seq, [x as f32, y as f32, (x + w) as f32, (y + h) as f32])));
+            }
+        },
+        |_, _, _, _| (),
     )
     .absolute()
     .top_0()
@@ -171,13 +242,33 @@ fn flush(window: &mut Window, hidden: bool) {
     WINDOWS.with(|w| {
         let mut w = w.borrow_mut();
         let pw = w.entry(id).or_default();
-        let mut frame = std::mem::take(&mut pw.frame);
+        let occluders = std::mem::take(&mut pw.occluders);
+        pw.seq = 0;
+        let mut frame: Vec<Rect> = std::mem::take(&mut pw.frame)
+            .into_iter()
+            // Control glass is drawn over the surface: under a later overlay it would cover
+            // the overlay. Glass under the surface (slab, window, sidebar) is covered by it.
+            .filter(|(seq, r)| {
+                r.material != Material::Control
+                    || !occluders.iter().any(|(o, [l, t, rr, b])| {
+                        *o > *seq && (r.x as f32) < *rr && (r.x + r.w) as f32 > *l && (r.y as f32) < *b && (r.y + r.h) as f32 > *t
+                    })
+            })
+            .map(|(_, r)| r)
+            .collect();
         if hidden {
             frame.clear();
         }
         if pw.attached.is_none() {
             pw.attached = Some(attach(window));
             AVAILABLE.with(|a| a.set(pw.attached.as_ref().is_some_and(|a| a.is_some())));
+            if !TRIED.with(|t| t.replace(true)) {
+                // Now known: draw again with Lumen's glass or the painted one.
+                window.request_animation_frame();
+            }
+        }
+        if !on_lumen() {
+            frame.clear();
         }
         let Some(Some(a)) = pw.attached.as_mut() else { return };
         if a.sent == frame {
@@ -206,8 +297,8 @@ fn flush(window: &mut Window, hidden: bool) {
 }
 
 fn attach(window: &Window) -> Option<Attached> {
-    // LUMEN_UI_NO_GLASS=1: the solid fallback, as without Lumen (for comparisons).
-    if std::env::var_os("LUMEN_UI_NO_GLASS").is_some_and(|v| v != "0") {
+    // LUMEN_UI_GLASS=solid|painted (or LUMEN_UI_NO_GLASS=1): no Lumen glass (for comparisons).
+    if matches!(super::mode(), Mode::Solid | Mode::Painted) {
         return None;
     }
     let RawDisplayHandle::Wayland(d) = HasDisplayHandle::display_handle(window).ok()?.as_raw() else {

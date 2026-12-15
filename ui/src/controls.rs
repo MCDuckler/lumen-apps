@@ -184,7 +184,10 @@ pub fn placeholder(text: impl Into<gpui::SharedString>) -> AnyElement {
 }
 
 /// A hover tip's words, for `.tooltip(tip("…"))` on an element with an id: a small solid
-/// popover under the pointer (lines split on '\n').
+/// popover under the pointer (lines split on '\n'). It clears the pointer by a cursor's
+/// height (GPUI puts it 1 px off), above or below, so it does not cover the control hovered,
+/// and the glass of controls it does cover is left out meanwhile (`glass::occluder`):
+/// Lumen draws that glass above everything the app paints.
 pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
     let text: SharedString = text.into();
     move |_, cx| cx.new(|_| Tip(text.clone())).into()
@@ -194,7 +197,11 @@ struct Tip(SharedString);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        // Transparent above and below: GPUI flips a tip above the pointer near the window's
+        // foot, so the gap must be on both sides.
+        div().py(px(TIP_GAP)).child(
         div()
+            .relative()
             .max_w(px(360.))
             .px(px(8.))
             .py(px(5.))
@@ -208,8 +215,13 @@ impl Render for Tip {
             .flex()
             .flex_col()
             .children(self.0.split('\n').map(|l| div().child(SharedString::from(l.to_string()))).collect::<Vec<_>>())
+            .child(glass::occluder()),
+        )
     }
 }
+
+/// How far a tip's box stays from the pointer: about a cursor's height.
+const TIP_GAP: f32 = 18.;
 
 fn mix(a: u32, b: u32, t: f32) -> u32 {
     let t = t.clamp(0.0, 1.0);
