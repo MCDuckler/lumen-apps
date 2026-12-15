@@ -4,6 +4,7 @@
 
 mod api;
 mod commands;
+mod crop;
 mod editor;
 mod layout;
 mod library;
@@ -35,7 +36,7 @@ actions!(
         SheetCancel, RotateLeft, RotateRight, CopyAdjustments, PasteAdjustments, Cull, ToggleStrip, ToggleUnrated,
         ExportPhotos, CopyPhotos, SetWallpaper, OpenDefault, PublishAlbum, CopyGalleryLink, OpenGallery, SyncGallery,
         GalleryQr, Unpublish, Search, Keywords, ToggleRatings, ToggleSidebar, ShowShortcuts, GoBack, GoForward,
-        ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, EditInWeb,
+        ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, EditInWeb, CropMode,
         PresetApply, PresetUpdate, PresetApplyLinked, PresetRename, PresetDelete
     ]
 );
@@ -986,6 +987,9 @@ impl Photos {
         }
     }
     fn on_deselect(&mut self, _: &Deselect, _: &mut Window, cx: &mut Context<Self>) {
+        if self.editing() && self.cropping() {
+            return self.set_edit_tab(editor::Tab::Adjust, cx);
+        }
         if self.editing() {
             self.end_edit(cx);
             return;
@@ -1092,6 +1096,16 @@ impl Photos {
     fn on_preset_delete(&mut self, _: &PresetDelete, _: &mut Window, cx: &mut Context<Self>) {
         self.on_preset_action(4, cx)
     }
+    fn on_crop_mode(&mut self, _: &CropMode, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.editing() {
+            if self.viewer.is_none() {
+                self.open_selected(cx);
+            }
+            self.start_edit(cx);
+        }
+        let to = if self.cropping() { editor::Tab::Adjust } else { editor::Tab::Crop };
+        self.set_edit_tab(to, cx)
+    }
     fn on_compare_edit(&mut self, _: &CompareEdit, _: &mut Window, cx: &mut Context<Self>) {
         if self.editing() {
             self.toggle_compare(cx)
@@ -1121,9 +1135,15 @@ impl Photos {
         self.set_arrange(a, cx)
     }
     fn on_rotate_left(&mut self, _: &RotateLeft, _: &mut Window, cx: &mut Context<Self>) {
+        if self.editing() {
+            return self.turn_photo(-90, cx);
+        }
         self.rotate(-90, cx)
     }
     fn on_rotate_right(&mut self, _: &RotateRight, _: &mut Window, cx: &mut Context<Self>) {
+        if self.editing() {
+            return self.turn_photo(90, cx);
+        }
         self.rotate(90, cx)
     }
     fn on_copy_adjustments(&mut self, _: &CopyAdjustments, _: &mut Window, cx: &mut Context<Self>) {

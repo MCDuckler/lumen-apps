@@ -219,6 +219,7 @@ pub enum Knob {
     /// false = shadows, true = highlights
     SplitHue(bool),
     LookAmount,
+    Straighten,
 }
 
 impl Knob {
@@ -227,6 +228,7 @@ impl Knob {
             Knob::Field(i) => (FIELDS[i].min, FIELDS[i].max, FIELDS[i].def),
             Knob::SplitHue(_) => (0.0, 360.0, 0.0),
             Knob::LookAmount => (0.0, 1.0, 1.0),
+            Knob::Straighten => (-45.0, 45.0, 0.0),
             _ => (-1.0, 1.0, 0.0),
         }
     }
@@ -238,6 +240,7 @@ impl Knob {
             Knob::Bw(b) => r.bw_mixer.get(b).copied().unwrap_or(0.0),
             Knob::SplitHue(hi) => hue_of(&if hi { &r.split_highlight_hex } else { &r.split_shadow_hex }),
             Knob::LookAmount => r.lut.as_ref().map(|l| l.amount).unwrap_or(1.0),
+            Knob::Straighten => r.straighten,
         }
     }
 
@@ -263,6 +266,7 @@ impl Knob {
                     l.amount = (v * 1000.0).round() / 1000.0;
                 }
             }
+            Knob::Straighten => r.straighten = (v * 10.0).round() / 10.0,
         }
     }
 
@@ -341,7 +345,7 @@ fn track_colours(k: Knob) -> Option<Vec<u32>> {
         Knob::Hsl(b, 0) => Some((0..=4).map(|i| hue(centre(b) - 30.0 + i as f32 * 15.0)).collect()),
         Knob::Hsl(b, 1) => Some(vec![0x8e8e93, hue(centre(b))]),
         Knob::Hsl(b, _) => Some(vec![0x000000, hue(centre(b)), 0xffffff]),
-        Knob::Bw(_) | Knob::LookAmount => None,
+        Knob::Bw(_) | Knob::LookAmount | Knob::Straighten => None,
     }
 }
 
@@ -408,6 +412,11 @@ pub struct Editor {
     /// A look or preset the pointer is over: previewed, not applied.
     pub hover: Option<crate::looks::Hover>,
     pub tab: Tab,
+    /// Crop: the locked aspect (w/h in pixels; 0 = the photo's own; None = free), turned
+    /// upright, and a drag in progress.
+    pub crop_aspect: Option<f32>,
+    pub crop_portrait: bool,
+    pub crop_drag: Option<crate::crop::CropDrag>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -415,6 +424,7 @@ pub enum Tab {
     #[default]
     Adjust,
     Looks,
+    Crop,
 }
 
 impl Editor {
@@ -445,6 +455,9 @@ impl Editor {
             wheel_at: None,
             hover: None,
             tab: Tab::Adjust,
+            crop_aspect: None,
+            crop_portrait: false,
+            crop_drag: None,
         }
     }
 
@@ -455,6 +468,18 @@ impl Editor {
             g.neutral(&mut r);
         }
         r
+    }
+
+    /// An undo point before a drag (dropped again if the drag changes nothing).
+    pub fn push_undo(&mut self) {
+        self.undo.push(self.recipe.clone());
+        self.redo.clear();
+    }
+
+    pub fn drop_noop_undo(&mut self) {
+        if self.undo.last() == Some(&self.recipe) {
+            self.undo.pop();
+        }
     }
 
     pub fn work_image(&self) -> Option<Arc<Image>> {
@@ -661,7 +686,33 @@ impl Photos {
             }
             None => {}
         }
+        if e.tab == Tab::Crop {
+            r.crop = p3k_render::Crop::default();
+        }
         Some(r)
+    }
+
+    /// After a drag that changed the recipe: render and save.
+    pub fn edit_saved_change(&mut self, cx: &mut Context<Self>) {
+        self.edit_changed(true, cx);
+    }
+
+    /// Switches the inspector tab (leaving Crop renders the crop).
+    pub fn set_edit_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        let Some(e) = self.editor.as_mut() else { return };
+        if e.tab == tab {
+            return;
+        }
+        let was_crop = e.tab == Tab::Crop;
+        e.tab = tab;
+        e.hover = None;
+        if let Some(v) = self.viewer.as_mut() {
+            v.reset_zoom();
+        }
+        if was_crop || tab == Tab::Crop {
+            self.render_edit(cx);
+        }
+        cx.notify();
     }
 
     /// One discrete change (not a drag step): undo point, render, save soon.
@@ -1052,17 +1103,15 @@ impl Photos {
                 .justify_center()
                 .child(lumen_ui::controls::segmented_text(
                     "e-tabs",
-                    &["Adjust", "Looks"],
-                    (PANEL_W - 40.0) / 2.0,
-                    if tab == Tab::Looks { 1 } else { 0 },
+                    &["Adjust", "Looks", "Crop"],
+                    (PANEL_W - 40.0) / 3.0,
+                    match tab {
+                        Tab::Adjust => 0,
+                        Tab::Looks => 1,
+                        Tab::Crop => 2,
+                    },
                     move |i, _, cx| {
-                        let _ = this.update(cx, |t, cx| {
-                            if let Some(e) = t.editor.as_mut() {
-                                e.tab = if i == 1 { Tab::Looks } else { Tab::Adjust };
-                                e.hover = None;
-                            }
-                            cx.notify();
-                        });
+                        let _ = this.update(cx, |t, cx| t.set_edit_tab([Tab::Adjust, Tab::Looks, Tab::Crop][i.min(2)], cx));
                     },
                     window,
                 ))
@@ -1070,6 +1119,8 @@ impl Photos {
         );
         if tab == Tab::Looks {
             body.extend(self.looks_el(window, cx));
+        } else if tab == Tab::Crop {
+            body.extend(self.crop_panel(cx));
         } else {
             for g in Group::ALL {
                 body.push(self.group_el(g, &recipe, dragging, cx));
@@ -1270,6 +1321,14 @@ impl Photos {
                     }))
             }))
             .into_any_element()
+    }
+
+    pub fn straighten_slider(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(e) = self.editor.as_ref() else { return div().into_any_element() };
+        let r = e.recipe.clone();
+        let dragging = e.drag.as_ref().map(|d| d.knob);
+        let v = r.straighten;
+        self.slider_row_text(Knob::Straighten, "Angle", format!("{}{v:.1}°", if v > 0.05 { "+" } else { "" }), &r, dragging, None, cx)
     }
 
     /// The film look's strength (in Looks).

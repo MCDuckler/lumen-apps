@@ -379,6 +379,8 @@ impl Photos {
             w: vp.w + side - panel,
             h: (vp.h - TOOLBAR_H - if strip { STRIP_H } else { 12.0 }).max(1.0),
         };
+        // cropping: room around the photo for the handles
+        let area = if self.cropping() { Rect { x: area.x + 28.0, y: area.y + 20.0, w: area.w - 56.0, h: area.h - 40.0 } } else { area };
         // editing: the rendered photo's shape (rotation and crop change it)
         let edited = self.editor.as_ref().and_then(|e| e.image()).map(|r| r.size.0 as f32 / r.size.1.max(1) as f32);
         let a = edited.or_else(|| self.viewer.as_ref().and_then(|v| self.lib.get(&v.id)).map(|i| i.aspect())).unwrap_or(1.0);
@@ -622,7 +624,7 @@ impl Photos {
         let controls_opacity = if closing.is_some() { 0.0 } else { ease(t_open) };
         let n = self.view.len();
         let pos = self.viewer.as_ref().map(|v| v.pos).unwrap_or(0);
-        let arrows = !idle && closing.is_none() && zoom <= 1.0;
+        let arrows = !idle && closing.is_none() && zoom <= 1.0 && !self.cropping();
         let stage = div()
             .id("viewer-stage")
             .absolute()
@@ -700,6 +702,7 @@ impl Photos {
                 div().absolute().inset_0().children(layers)
             })
             .child(stage)
+            .when(editing && clip && self.cropping(), |d| d.child(self.crop_overlay(rect, cx)))
             .child(
                 div()
                     .id("viewer-bar")
