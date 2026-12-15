@@ -176,14 +176,14 @@ Ordered by daily value. Each ends with headless verification on a scratch P3K (n
 library, see plans/photos.md §4) + a CHECKLIST.md hardware entry.
 
 ### U — UI revision (first: everything after builds on it)
-- [ ] U1 Command registry + shortcut sheet + "⋯" app menu (items 23, 26).
-- [ ] U2 Toolbar rebuild: fixed slots, View ▾ menu (layout, scope, sort, filters, show
+- [x] U1 Command registry + shortcut sheet + "⋯" app menu (items 23, 26).
+- [x] U2 Toolbar rebuild: fixed slots, View ▾ menu (layout, scope, sort, filters, show
       rejected/hidden, ratings on tiles), filter chips, search that expands in place (2, 3, 4).
-- [ ] U3 Sidebar rebuild: new grouping, icons, album thumbnails, scope-consistent counts,
+- [x] U3 Sidebar rebuild: new grouping, icons, album thumbnails, scope-consistent counts,
       collapsible sections, hidden empty collections (11–14, 25).
-- [ ] U4 Grid polish: badges (1), selection ring + rubber band (7), sticky two-line headers
+- [x] U4 Grid polish: badges (1), selection ring + rubber band (7), sticky two-line headers
       (8), card scrims + better key photos (6), empty/loading states (9, 10), drop the status bar (5).
-- [ ] U5 Viewer: immersive mode, floating auto-hiding glass toolbar, both chevrons, grouped
+- [x] U5 Viewer: immersive mode, floating auto-hiding glass toolbar, both chevrons, grouped
       actions, floating inspector (15–19).
 - [ ] U6 Type scale + colour tokens in lumen-ui, applied app-wide (24, 25).
 - [ ] U7 Sheets: real segmented controls everywhere; export sheet v2 (21); context menu v2 (22).
@@ -232,10 +232,10 @@ library, see plans/photos.md §4) + a CHECKLIST.md hardware entry.
       changed the same photo; Revert to Original = DELETE with undo.
 
 ### C — Culling & organising, finished
-- [ ] C1 Sort (date ↑↓, name, rating, imported, edited) + filter bar (rating ≥, unrated,
+- [x] C1 Sort (date ↑↓, name, rating, imported, edited) + filter bar (rating ≥, unrated,
       flags, kind, camera, lens, preset, edited, on phone, date range): View ▾ + chips.
 - [ ] C2 Folders view (`/folders`, Pictures roots tree) in the sidebar under Devices/Library.
-- [ ] C3 Burst stacks (same second ±1, same camera): one tile with count; expand in place; in
+- [x] C3 Burst stacks (same second ±1, same camera): one tile with count; expand in place; in
       cull, a stack opens as a compare strip, pick keeps one and rejects the rest (undoable).
 - [ ] C4 Compare (2–4, `C` in grid when multiple selected): linked zoom/pan, rate each.
 - [ ] C5 Cull quick-album (A = add to "last used album", Shift+A choose), "Review this
