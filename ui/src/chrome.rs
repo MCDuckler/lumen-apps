@@ -53,13 +53,27 @@ pub fn traffic_lights(window: &Window) -> Div {
         .child(light("zoom", 0x28c840).on_click(|_, window, _| window.zoom_window()))
 }
 
-/// Windows' caption buttons (minimise, maximise/restore, close), for the end of the toolbar.
-/// They are the window's control areas, so Windows 11's snap layouts open over maximise.
-/// Empty elsewhere (traffic lights instead).
+/// Windows' caption buttons (minimise, maximise/restore, close) for the end of the toolbar,
+/// drawn as Windows 11 draws its own: full toolbar height, 46 px wide, flush with the window's
+/// top-right corner (Windows rounds that corner off, red close hover included), Segoe Fluent
+/// Icons (MDL2 on Windows 10), the system's subtle hover and press fills, red close, glyphs
+/// dimmed while the window is inactive. They are the window's control areas: Windows treats
+/// them as its own buttons (snap layouts over maximise, hit testing, accessibility) and GPUI
+/// does what they do on release, so they have no click handlers. Empty elsewhere (traffic
+/// lights instead).
 pub fn caption_buttons(window: &Window) -> Div {
     if !cfg!(target_os = "windows") {
         return div();
     }
+    let p = pal();
+    let active = window.is_window_active();
+    // Windows 11's caption colours (WinUI TitleBar: subtle fills, text fills).
+    let (hover, press, ink, ink_pressed, ink_inactive) = if p.dark {
+        (0xffffff0f_u32, 0xffffff0a_u32, 0xffffffff_u32, 0xffffffc5_u32, 0xffffff5d_u32)
+    } else {
+        (0x00000009, 0x00000006, 0x000000e4, 0x0000009e, 0x0000005c)
+    };
+    let ink = if active { ink } else { ink_inactive };
     let glyph = |id: &'static str, ch: &'static str, area: gpui::WindowControlArea, close: bool| {
         div()
             .id(id)
@@ -68,22 +82,41 @@ pub fn caption_buttons(window: &Window) -> Div {
             .flex()
             .items_center()
             .justify_center()
-            .font_family("Segoe MDL2 Assets")
+            .font_family(caption_font())
             .text_size(px(10.))
-            .text_color(rgb(pal().text))
+            .text_color(rgba(ink))
+            .occlude()
             .window_control_area(area)
-            .when(close, |d| d.hover(|s| s.bg(rgb(0xc42b1c)).text_color(rgb(0xffffff))))
-            .when(!close, |d| d.hover(|s| s.bg(rgba(pal().hover))))
+            .when(close, |d| {
+                d.hover(|s| s.bg(rgb(0xc42b1c)).text_color(rgb(0xffffff)))
+                    .active(|s| s.bg(rgba(0xc42b1ce6)).text_color(rgba(0xffffffb3)))
+            })
+            .when(!close, |d| d.hover(|s| s.bg(rgba(hover))).active(|s| s.bg(rgba(press)).text_color(rgba(ink_pressed))))
             .child(ch)
     };
     let max = if window.is_maximized() { "\u{E923}" } else { "\u{E922}" };
     div()
         .flex()
         .flex_none()
-        .mr(px(-10.))
-        .child(glyph("caption-min", "\u{E921}", gpui::WindowControlArea::Min, false).on_click(|_, w, _| w.minimize_window()))
-        .child(glyph("caption-max", max, gpui::WindowControlArea::Max, false).on_click(|_, w, _| w.zoom_window()))
-        .child(glyph("caption-close", "\u{E8BB}", gpui::WindowControlArea::Close, true).on_click(|_, w, _| w.remove_window()))
+        .self_start()
+        // Out to the window's edge: past the toolbar's padding and the window inset.
+        .mr(px(-(10. + INSET)))
+        .child(glyph("caption-min", "\u{E921}", gpui::WindowControlArea::Min, false))
+        .child(glyph("caption-max", max, gpui::WindowControlArea::Max, false))
+        .child(glyph("caption-close", "\u{E8BB}", gpui::WindowControlArea::Close, true))
+}
+
+/// Windows 11's caption glyph font, or Windows 10's.
+fn caption_font() -> &'static str {
+    static FONT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    FONT.get_or_init(|| {
+        let windir = std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into());
+        if std::path::Path::new(&windir).join("Fonts").join("SegoeIcons.ttf").exists() {
+            "Segoe Fluent Icons"
+        } else {
+            "Segoe MDL2 Assets"
+        }
+    })
 }
 
 /// The floating sidebar pane with the traffic lights on top (a window drag area).
