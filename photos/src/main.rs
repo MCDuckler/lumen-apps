@@ -5,6 +5,7 @@
 mod api;
 mod commands;
 mod browse;
+mod stacks;
 mod crop;
 mod dates;
 mod editor;
@@ -38,7 +39,7 @@ actions!(
         SheetCancel, RotateLeft, RotateRight, CopyAdjustments, PasteAdjustments, Cull, ToggleStrip, ToggleUnrated,
         ExportPhotos, CopyPhotos, SetWallpaper, OpenDefault, PublishAlbum, CopyGalleryLink, OpenGallery, SyncGallery,
         GalleryQr, Unpublish, Search, Keywords, ToggleRatings, ToggleSidebar, ShowShortcuts, GoBack, GoForward,
-        ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, EditInWeb, CropMode, AdjustDates,
+        ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, EditInWeb, CropMode, AdjustDates, ToggleStacks, KeepOnlyInBurst,
         PresetApply, PresetUpdate, PresetApplyLinked, PresetRename, PresetDelete
     ]
 );
@@ -138,6 +139,9 @@ pub struct Photos {
     pub sort: browse::Sort,
     pub filter: browse::Filter,
     pub unfiltered: Vec<usize>,
+    /// Burst stacks (C3) and whether to fold them.
+    pub stacks: stacks::Stacks,
+    pub stack_bursts: bool,
     pub show_ratings: bool,
     sidebar_on: bool,
     pub folded: Vec<String>,
@@ -200,6 +204,8 @@ impl Photos {
             sort: saved.sort,
             filter: browse::Filter::default(),
             unfiltered: Vec::new(),
+            stacks: stacks::Stacks::default(),
+            stack_bursts: saved.stacks,
             show_ratings: saved.ratings,
             sidebar_on: saved.sidebar,
             folded: saved.folded.clone(),
@@ -343,6 +349,7 @@ impl Photos {
             sidebar: self.sidebar_on,
             folded: self.folded.clone(),
             sort: self.sort,
+            stacks: self.stack_bursts,
         }
     }
 
@@ -488,6 +495,9 @@ impl Photos {
             if let Some(keys) = browse::order(&self.lib.items, &mut self.view, self.sort) {
                 self.group_keys = Some(keys);
             }
+        }
+        if !matches!(self.scope, Scope::Duplicates | Scope::Imported | Scope::Deleted | Scope::Rejected) {
+            self.fold_stacks();
         }
         self.apply_search();
         self.view_gen += 1;
@@ -1345,6 +1355,15 @@ impl Photos {
     }
     fn on_source_pictures(&mut self, _: &SourcePictures, _: &mut Window, cx: &mut Context<Self>) {
         self.set_source(Source::Pictures, cx)
+    }
+    fn on_toggle_stacks(&mut self, _: &ToggleStacks, _: &mut Window, cx: &mut Context<Self>) {
+        self.stack_bursts = !self.stack_bursts;
+        self.view_dirty = true;
+        self.remember();
+        cx.notify();
+    }
+    fn on_keep_only(&mut self, _: &KeepOnlyInBurst, _: &mut Window, cx: &mut Context<Self>) {
+        self.keep_only(cx)
     }
     fn on_set_sort(&mut self, a: &browse::SetSort, _: &mut Window, cx: &mut Context<Self>) {
         self.set_sort(browse::Sort::ALL[a.0.min(4)], cx)

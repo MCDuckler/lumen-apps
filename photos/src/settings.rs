@@ -14,11 +14,13 @@ pub struct Settings {
     /// Sidebar sections folded shut ("Albums", "Galleries", …).
     pub folded: Vec<String>,
     pub sort: Sort,
+    /// Fold bursts into stacks.
+    pub stacks: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { size: (1180., 760.), arrange: Arrange::Square, tile: 150., source: Source::All, ratings: false, sidebar: true, folded: Vec::new(), sort: Sort::Newest }
+        Settings { size: (1180., 760.), arrange: Arrange::Square, tile: 150., source: Source::All, ratings: false, sidebar: true, folded: Vec::new(), sort: Sort::Newest, stacks: true }
     }
 }
 
@@ -45,6 +47,7 @@ pub fn parse(text: &str) -> Settings {
             ("ratings", v) => s.ratings = v == "1",
             ("sidebar", v) => s.sidebar = v != "0",
             ("sort", v) => s.sort = Sort::ALL.into_iter().find(|x| format!("{x:?}").to_lowercase() == v).unwrap_or_default(),
+            ("stacks", v) => s.stacks = v != "0",
             ("folded", v) => s.folded = v.split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect(),
             _ => {}
         }
@@ -54,7 +57,7 @@ pub fn parse(text: &str) -> Settings {
 
 pub fn format(s: &Settings) -> String {
     format!(
-        "size={}x{}\narrange={}\ntile={:.0}\nsource={}\nratings={}\nsidebar={}\nfolded={}\nsort={}\n",
+        "size={}x{}\narrange={}\ntile={:.0}\nsource={}\nratings={}\nsidebar={}\nfolded={}\nsort={}\nstacks={}\n",
         s.size.0.round(),
         s.size.1.round(),
         match s.arrange {
@@ -71,6 +74,7 @@ pub fn format(s: &Settings) -> String {
         s.sidebar as u8,
         s.folded.join(","),
         format!("{:?}", s.sort).to_lowercase(),
+        s.stacks as u8,
     )
 }
 
@@ -91,7 +95,7 @@ mod tests {
     use super::*;
     #[test]
     fn round_trip() {
-        let s = Settings { size: (1400., 900.), arrange: Arrange::Justified, tile: 220., source: Source::Pictures, ratings: true, sidebar: false, folded: vec!["Albums".into(), "Galleries".into()], sort: Sort::Rating };
+        let s = Settings { size: (1400., 900.), arrange: Arrange::Justified, tile: 220., source: Source::Pictures, ratings: true, sidebar: false, folded: vec!["Albums".into(), "Galleries".into()], sort: Sort::Rating, stacks: false };
         assert_eq!(parse(&format(&s)), s);
         assert_eq!(parse("tile=99999\nsize=10x10"), Settings { tile: crate::MAX_TILE, size: (560., 380.), ..Default::default() });
     }

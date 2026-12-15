@@ -83,8 +83,8 @@ impl Photos {
                     };
                     let place = if sorted.is_some() || s.key.starts_with("imp:") || s.key.starts_with("dup:") { None } else { self.section_place(s.start, s.len) };
                     let facts = match place {
-                        Some(p) => format!("{} · {}", p, group_photos(s.len)),
-                        None => group_photos(s.len),
+                        Some(p) => format!("{} · {}", p, group_photos(self.frames_in(s.start..s.start + s.len))),
+                        None => group_photos(self.frames_in(s.start..s.start + s.len)),
                     };
                     children.push(
                         div()
@@ -204,6 +204,7 @@ impl Photos {
         let cursor = self.cursor == Some(pos);
         let small = r.w < 70.0;
         let show_ratings = self.show_ratings || self.viewer.as_ref().is_some_and(|v| v.cull);
+        let stack = if small { None } else { self.stack_badge(&it.id, cx) };
         Some(
             div()
                 .id(("t", pos))
@@ -260,6 +261,7 @@ impl Photos {
                     )
                 })
                 .when(cursor && !selected, |d| d.child(div().absolute().inset_0().border_1().border_color(rgba(pal().accent_ring))))
+                .children(stack)
                 .on_click(cx.listener(move |this, ev, _, cx| {
                     cx.stop_propagation();
                     this.click(pos, ev, cx);
@@ -555,6 +557,8 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_compare_edit))
             .on_action(cx.listener(Self::on_crop_mode))
             .on_action(cx.listener(Self::on_set_sort))
+            .on_action(cx.listener(Self::on_toggle_stacks))
+            .on_action(cx.listener(Self::on_keep_only))
             .on_action(cx.listener(Self::on_set_filter))
             .on_action(cx.listener(Self::on_adjust_dates))
             .on_action(cx.listener(Self::on_preset_apply))

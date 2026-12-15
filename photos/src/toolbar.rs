@@ -131,6 +131,7 @@ impl Photos {
         items.extend([
             MenuItem::Separator,
             commands::item(crate::ToggleRatings).checked(self.show_ratings),
+            commands::item(crate::ToggleStacks).checked(self.stack_bursts),
             commands::item(crate::ZoomIn).enabled(all),
             commands::item(crate::ZoomOut).enabled(all),
             MenuItem::Separator,
@@ -177,7 +178,7 @@ impl Photos {
             let dims = self.lib.get(&v.id).and_then(|i| Some(format!(" · {} × {}", i.w?, i.h?))).unwrap_or_default();
             return format!("{} of {}{dims}", group(v.pos + 1), group(self.view.len()));
         }
-        let n = self.view.len();
+        let n = self.frames_in(0..self.view.len());
         let videos = self.view.iter().filter(|&&i| self.lib.items[i].is_video()).count();
         let what = if videos > 0 && videos < n {
             format!("{} photos, {} videos", group(n - videos), group(videos))
