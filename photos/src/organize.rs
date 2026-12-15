@@ -669,7 +669,7 @@ impl Photos {
         let mut items = vec![
             item(Open).enabled(n == 1),
             item(ToggleInfo).enabled(n == 1),
-            item_as("Edit in Photoshopper", EditPhoto).enabled(n == 1 && editable),
+            item_as("Edit", EditPhoto).enabled(n == 1 && editable),
             MenuItem::Separator,
         ];
         if deleted {

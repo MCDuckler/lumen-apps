@@ -2888,6 +2888,7 @@ dependencies = [
  "image",
  "lumen-motion",
  "lumen-ui",
+ "p3k-render",
  "qrcode",
  "serde",
  "serde_json",

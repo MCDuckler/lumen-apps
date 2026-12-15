@@ -48,6 +48,8 @@ pub static COMMANDS: &[Cmd] = &[
     cmd!(Open, "Open", "Photo", ["enter", "space"]),
     cmd!(ToggleInfo, "Get Info", "Photo", ["i", "ctrl-i"]),
     cmd!(EditPhoto, "Edit", "Photo", ["e"]),
+    cmd!(CompareEdit, "Show Original While Editing", "Photo", ["m", "\\"]),
+    cmd!(EditInWeb, "Edit in Photoshopper Web", "Photo", []),
     cmd!(Favorite, "Favourite", "Photo", ["."]),
     cmd!(Rate1, "Rate ★", "Photo", ["1"]),
     cmd!(Rate2, "Rate ★★", "Photo", ["2"]),

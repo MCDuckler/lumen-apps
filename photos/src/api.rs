@@ -595,6 +595,39 @@ pub fn preview(id: &str, long_edge: u32, stamp: Option<f64>) -> Result<Vec<u8>> 
     check(r)?.body_mut().with_config().limit(128 << 20).read_to_vec().map_err(|e| ApiError::Bad(e.to_string()))
 }
 
+// ---------------------------------------------------------------- editor
+
+fn get_bytes(path: &str, limit: u64) -> Result<Vec<u8>> {
+    let r = agent().get(format!("{}{path}", base())).call().map_err(|e| ApiError::Offline(e.to_string()))?;
+    check(r)?.body_mut().with_config().limit(limit).read_to_vec().map_err(|e| ApiError::Bad(e.to_string()))
+}
+
+/// The unsharpened base preview the edit pipeline starts from (JPEG, ≤ 2048 px).
+pub fn base_image(id: &str) -> Result<Vec<u8>> {
+    get_bytes(&format!("/api/photos/{id}/base"), 64 << 20)
+}
+
+/// A Hald CLUT (PNG) by name.
+pub fn lut_png(name: &str) -> Result<Vec<u8>> {
+    let enc: String = name
+        .bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-_./".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect();
+    get_bytes(&format!("/api/luts/{enc}"), 32 << 20)
+}
+
+/// The looks there are: (name, label).
+pub fn luts() -> Result<Vec<String>> {
+    let v = get_json("/api/luts")?;
+    Ok(v["items"].as_array().into_iter().flatten().filter_map(|i| i["name"].as_str().map(str::to_string)).collect())
+}
+
+/// The server's automatic adjustments for a photo (`light_only`: exposure and brightness).
+pub fn auto_adjust(id: &str, light_only: bool) -> Result<Value> {
+    let v = get_json(&format!("/api/photos/{id}/{}", if light_only { "auto_tone" } else { "auto" }))?;
+    Ok(v["suggestion"].clone())
+}
+
 // ---------------------------------------------------------------- events
 
 pub enum Event {

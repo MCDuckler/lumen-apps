@@ -4,6 +4,7 @@
 
 mod api;
 mod commands;
+mod editor;
 mod layout;
 mod library;
 mod organize;
@@ -33,7 +34,7 @@ actions!(
         SheetCancel, RotateLeft, RotateRight, CopyAdjustments, PasteAdjustments, Cull, ToggleStrip, ToggleUnrated,
         ExportPhotos, CopyPhotos, SetWallpaper, OpenDefault, PublishAlbum, CopyGalleryLink, OpenGallery, SyncGallery,
         GalleryQr, Unpublish, Search, Keywords, ToggleRatings, ToggleSidebar, ShowShortcuts, GoBack, GoForward,
-        ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures
+        ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, EditInWeb
     ]
 );
 
@@ -118,6 +119,10 @@ pub struct Photos {
     /// The filmstrip was showing last time.
     pub viewer_strip: bool,
     pub previews: viewer::Previews,
+    /// Edit mode (in the viewer).
+    pub editor: Option<editor::Editor>,
+    /// Inspector groups folded away.
+    pub edit_folded: HashSet<String>,
     pub org: organize::Organize,
     pub share: share::Share,
     pub find: find::Find,
@@ -175,6 +180,8 @@ impl Photos {
             viewer_info: false,
             viewer_strip: false,
             previews: Default::default(),
+            editor: None,
+            edit_folded: HashSet::new(),
             org: Default::default(),
             share: Default::default(),
             find: Default::default(),
@@ -975,6 +982,10 @@ impl Photos {
         }
     }
     fn on_deselect(&mut self, _: &Deselect, _: &mut Window, cx: &mut Context<Self>) {
+        if self.editing() {
+            self.end_edit(cx);
+            return;
+        }
         if self.viewer_open() {
             self.close_viewer(cx);
             return;
@@ -1053,12 +1064,27 @@ impl Photos {
         }
         self.toggle_info(cx)
     }
-    fn on_edit(&mut self, _: &EditPhoto, _: &mut Window, _: &mut Context<Self>) {
+    fn on_edit(&mut self, _: &EditPhoto, _: &mut Window, cx: &mut Context<Self>) {
+        if self.editing() {
+            return self.end_edit(cx);
+        }
+        if self.viewer.is_none() {
+            self.open_selected(cx);
+        }
+        self.start_edit(cx)
+    }
+    fn on_compare_edit(&mut self, _: &CompareEdit, _: &mut Window, cx: &mut Context<Self>) {
+        if self.editing() {
+            self.toggle_compare(cx)
+        }
+    }
+    fn on_edit_in_web(&mut self, _: &EditInWeb, _: &mut Window, cx: &mut Context<Self>) {
         let id = match &self.viewer {
             Some(v) => Some(v.id.clone()),
             None => self.selected_ids().into_iter().next(),
         };
         if let Some(id) = id.filter(|id| self.lib.get(id).is_some_and(|i| !i.is_video())) {
+            self.end_edit(cx);
             viewer::open_editor(&id);
         }
     }
@@ -1133,9 +1159,15 @@ impl Photos {
         }
     }
     fn on_undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.editing() {
+            return self.edit_undo(cx);
+        }
         self.undo(cx)
     }
     fn on_redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.editing() {
+            return self.edit_redo(cx);
+        }
         self.redo(cx)
     }
     fn on_search(&mut self, _: &Search, window: &mut Window, cx: &mut Context<Self>) {

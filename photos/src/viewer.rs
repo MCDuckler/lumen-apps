@@ -41,10 +41,10 @@ pub struct Viewer {
     pub id: String,
     pub pos: usize,
     t0: Instant,
-    closing: Option<Instant>,
+    pub closing: Option<Instant>,
     /// The tile it opened from (content-area coords).
     from: Option<Rect>,
-    zoom: f32,
+    pub zoom: f32,
     pan: (f32, f32),
     /// Stepping: when, which way (+1 next), the photo slid out.
     slide: Option<(Instant, f32, String)>,
@@ -88,6 +88,18 @@ pub struct Hist {
     b: Vec<f32>,
 }
 
+impl Hist {
+    /// From 64-bin counts per channel, each scaled to its inner peak (a peak at pure black or
+    /// white would flatten the rest).
+    pub fn from_bins(bins: &[[u32; 64]; 3]) -> Hist {
+        let norm = |b: &[u32; 64]| {
+            let peak = b[1..63].iter().copied().max().unwrap_or(1).max(1) as f32;
+            b.iter().map(|&n| (n as f32 / peak).min(1.0)).collect::<Vec<_>>()
+        };
+        Hist { r: norm(&bins[0]), g: norm(&bins[1]), b: norm(&bins[2]) }
+    }
+}
+
 #[derive(Default)]
 pub struct Previews {
     map: HashMap<String, Preview>,
@@ -127,12 +139,7 @@ pub fn decode_preview(bytes: &[u8], max: u32) -> Option<(Arc<RenderImage>, (u32,
             }
         }
     }
-    let norm = |b: &[u32; 64]| {
-        // Peaks at pure black/white would flatten the rest: scale to the inner bins' peak.
-        let peak = b[1..63].iter().copied().max().unwrap_or(1).max(1) as f32;
-        b.iter().map(|&n| (n as f32 / peak).min(1.0)).collect::<Vec<_>>()
-    };
-    let hist = Hist { r: norm(&bins[0]), g: norm(&bins[1]), b: norm(&bins[2]) };
+    let hist = Hist::from_bins(&bins);
     let size = (rgba.width(), rgba.height());
     for p in rgba.pixels_mut() {
         p.0.swap(0, 2);
@@ -230,6 +237,7 @@ impl Photos {
     /// Back to the grid: the photo shrinks into its tile (scrolled into view first).
     pub fn close_viewer(&mut self, cx: &mut Context<Self>) {
         let Some(pos) = self.viewer.as_ref().filter(|v| v.closing.is_none()).map(|v| v.pos) else { return };
+        self.end_edit(cx);
         self.reveal(pos);
         if let Some(v) = self.viewer.as_mut() {
             v.closing = Some(Instant::now());
@@ -257,6 +265,10 @@ impl Photos {
         self.cursor = Some(next);
         self.anchor = Some(next);
         self.load_around(next, cx);
+        if self.editor.is_some() {
+            self.end_edit(cx);
+            self.start_edit(cx);
+        }
         cx.notify();
     }
 
@@ -354,18 +366,22 @@ impl Photos {
     /// (content area), so the stage starts left of 0 by the sidebar's width. The toolbar
     /// floats over the photo (it hides when idle); the photo leaves room for it, the filmstrip
     /// and the info panel only while they show.
-    fn stage(&self) -> (Rect, Rect) {
+    pub(crate) fn stage(&self) -> (Rect, Rect) {
         let vp = self.viewport.get();
         let side = vp.x;
         let strip = self.viewer.as_ref().is_some_and(|v| v.strip);
         let info = self.viewer.as_ref().is_some_and(|v| v.info);
+        let edit = self.editor.is_some();
+        let panel = if edit { crate::editor::PANEL_W + 20.0 } else if info { INFO_W + 20.0 } else { 0.0 };
         let area = Rect {
             x: -side,
             y: TOOLBAR_H,
-            w: vp.w + side - if info { INFO_W + 20.0 } else { 0.0 },
+            w: vp.w + side - panel,
             h: (vp.h - TOOLBAR_H - if strip { STRIP_H } else { 12.0 }).max(1.0),
         };
-        let a = self.viewer.as_ref().and_then(|v| self.lib.get(&v.id)).map(|i| i.aspect()).unwrap_or(1.0);
+        // editing: the rendered photo's shape (rotation and crop change it)
+        let edited = self.editor.as_ref().and_then(|e| e.image()).map(|r| r.size.0 as f32 / r.size.1.max(1) as f32);
+        let a = edited.or_else(|| self.viewer.as_ref().and_then(|v| self.lib.get(&v.id)).map(|i| i.aspect())).unwrap_or(1.0);
         (area, contain(a, area))
     }
 
@@ -568,7 +584,12 @@ impl Photos {
             window.request_animation_frame();
         }
         let need = (rect.w.max(rect.h) * scale) as u32;
-        let main_img = self.image_for(&id, need.min(512));
+        let editing = self.editor.as_ref().is_some_and(|e| e.id == id) && closing.is_none();
+        if editing {
+            self.edit_frame(window, cx);
+        }
+        let edit_img = self.editor.as_ref().filter(|_| editing).and_then(|e| e.image()).map(|r| r.img.clone());
+        let main_img = edit_img.or_else(|| self.image_for(&id, need.min(512)));
         let mut layers: Vec<AnyElement> = Vec::new();
         let place = |img: Option<Arc<RenderImage>>, r: Rect| {
             div()
@@ -595,8 +616,8 @@ impl Photos {
 
         let entity_bg = rgb(VIEWER_BG);
         let side = self.viewport.get().x;
-        let controls_hidden = idle && closing.is_none() && !self.viewer.as_ref().is_some_and(|v| v.cull);
-        let toolbar = self.viewer_toolbar(&item, window, cx);
+        let controls_hidden = idle && closing.is_none() && !editing && !self.viewer.as_ref().is_some_and(|v| v.cull);
+        let toolbar = if editing { self.edit_toolbar(window, cx).into_any_element() } else { self.viewer_toolbar(&item, window, cx).into_any_element() };
         let strip_el = self.viewer.as_ref().filter(|v| v.strip && v.closing.is_none()).map(|_| ()).and_then(|_| self.filmstrip(area, controls_fade(t_open), window, cx));
         let controls_opacity = if closing.is_some() { 0.0 } else { ease(t_open) };
         let n = self.view.len();
@@ -671,7 +692,7 @@ impl Photos {
                     .absolute()
                     .left(px(area.x))
                     .top(px(0.))
-                    .w(px(area.w + if info { INFO_W + 20.0 } else { 0.0 }))
+                    .w(px(area.w + if editing { crate::editor::PANEL_W + 20.0 } else if info { INFO_W + 20.0 } else { 0.0 }))
                     .h(px(area.y + area.h + 12.0))
                     .overflow_hidden()
                     .child(div().absolute().left(px(-area.x)).top_0().size_full().children(layers))
@@ -701,7 +722,8 @@ impl Photos {
                     }))
                     .child(toolbar),
             )
-            .when(info && closing.is_none(), |d| d.child(self.info_pane(&item, &id, area, cx)))
+            .when(info && closing.is_none() && !editing, |d| d.child(self.info_pane(&item, &id, area, cx)))
+            .when(editing, |d| d.child(self.inspector(area, window, cx)))
             .children(strip_el);
         Some(
             div()
@@ -798,11 +820,10 @@ impl Photos {
                 ),
             )
             .when(!it.is_video() && !deleted, |d| {
-                let id = it.id.clone();
                 d.child(
                     lumen_ui::controls::button_prominent("v-edit", None, "Edit")
                         .tooltip(tip("Edit (E)"))
-                        .on_click(move |_, _, _| open_editor(&id)),
+                        .on_click(cx.listener(|this, _, _, cx| this.start_edit(cx))),
                 )
             })
             .child(
@@ -874,6 +895,7 @@ impl Photos {
             MenuItem::Separator,
             item(crate::ShowInFiles),
             item(crate::OpenDefault),
+            item(crate::EditInWeb).enabled(image),
         ];
         lumen_ui::menu::open(window, at, items, cx);
     }
@@ -1104,7 +1126,7 @@ fn float_button(id: &'static str, sym: &str) -> gpui::Stateful<gpui::Div> {
         .child(symbol(sym, 18., 0xffffff))
 }
 
-fn histogram(h: &Hist) -> impl IntoElement {
+pub fn histogram(h: &Hist) -> impl IntoElement {
     const H: f32 = 70.;
     let bars = |v: &[f32], color: u32| {
         div().absolute().inset_0().flex().items_end().children(v.iter().map(move |&f| div().flex_1().h(px((f * H).max(0.5))).bg(rgba(color))))
@@ -1121,7 +1143,8 @@ fn histogram(h: &Hist) -> impl IntoElement {
         .child(bars(&h.b, 0x0a84ff80))
 }
 
-/// E1: Photoshopper's editor for this photo, in its window.
+/// Photoshopper's web editor for this photo, in its window (for what Edit mode doesn't do yet:
+/// overlays, looks, crop).
 pub fn open_editor(id: &str) {
     let bin = dirs::home_dir().map(|h| h.join(".local/bin/photoshopper")).filter(|p| p.exists());
     let _ = std::process::Command::new(bin.as_deref().unwrap_or("photoshopper".as_ref())).arg(format!("/#/edit/{id}")).spawn();

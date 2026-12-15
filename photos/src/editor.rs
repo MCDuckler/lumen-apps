@@ -1,0 +1,1298 @@
+//! Edit mode: the photo on the left, the inspector on the right, rendered live on this machine
+//! by p3k-render (the server's own pipeline, ported) from the server's base preview. Edits
+//! save themselves a moment after each change; Done (Esc, E) leaves, Revert puts back what the
+//! photo had when editing began.
+
+use crate::api;
+use crate::layout::Rect;
+use crate::viewer::{histogram, Hist};
+use crate::Photos;
+use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, Context, MouseButton, MouseDownEvent, RenderImage, ScrollDelta, ScrollEvent, Window};
+use lumen_ui::controls::{capsule, capsule_button, symbol, tip};
+use lumen_ui::theme::pal;
+use p3k_render::{lut::Lut, recipe::hex_rgb, recipe::rgb_hex, Image, Recipe};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub const PANEL_W: f32 = 300.;
+const SAVE_AFTER: Duration = Duration::from_millis(500);
+
+// ------------------------------------------------------------------ the fields
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Group {
+    Light,
+    Colour,
+    Mix,
+    Bw,
+    Detail,
+    Effects,
+    Split,
+}
+
+impl Group {
+    const ALL: [Group; 7] = [Group::Light, Group::Colour, Group::Mix, Group::Bw, Group::Split, Group::Effects, Group::Detail];
+
+    fn title(self) -> &'static str {
+        match self {
+            Group::Light => "Light",
+            Group::Colour => "Colour",
+            Group::Mix => "Colour Mix",
+            Group::Bw => "Black & White",
+            Group::Detail => "Detail",
+            Group::Effects => "Effects",
+            Group::Split => "Split Toning",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Group::Light => "light",
+            Group::Colour => "colour",
+            Group::Mix => "mix",
+            Group::Bw => "bw",
+            Group::Detail => "detail",
+            Group::Effects => "effects",
+            Group::Split => "split",
+        }
+    }
+
+    /// The recipe with this group's adjustments put back to neutral.
+    fn neutral(self, r: &mut Recipe) {
+        let d = Recipe::default();
+        match self {
+            Group::Mix => r.hsl = d.hsl,
+            Group::Bw => {
+                r.bw_amount = 0.0;
+                r.bw_mixer = d.bw_mixer;
+            }
+            Group::Split => {
+                r.split_shadow_hex = d.split_shadow_hex;
+                r.split_shadow_sat = 0.0;
+                r.split_highlight_hex = d.split_highlight_hex;
+                r.split_highlight_sat = 0.0;
+                r.split_balance = 0.0;
+            }
+            g => {
+                for f in FIELDS.iter().filter(|f| f.group == g) {
+                    (f.set)(r, f.def);
+                }
+            }
+        }
+    }
+
+    fn edited(self, r: &Recipe) -> bool {
+        let mut n = r.clone();
+        self.neutral(&mut n);
+        n != *r
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fmt {
+    /// -1..1 shown as -100..+100
+    Percent,
+    /// 0..1 shown as 0..100
+    Amount,
+    Ev,
+    Kelvin,
+    Plain,
+}
+
+pub struct Field {
+    pub key: &'static str,
+    label: &'static str,
+    group: Group,
+    /// A sub-heading starts here (Effects has several parts).
+    part: Option<&'static str>,
+    min: f32,
+    max: f32,
+    def: f32,
+    fmt: Fmt,
+    /// Shown only while this other field is away from neutral (an effect's own settings).
+    needs: Option<&'static str>,
+    get: fn(&Recipe) -> f32,
+    set: fn(&mut Recipe, f32),
+}
+
+macro_rules! field {
+    ($key:ident, $label:expr, $group:ident, $part:expr, $min:expr, $max:expr, $def:expr, $fmt:ident) => {
+        field!($key, $label, $group, $part, $min, $max, $def, $fmt, None)
+    };
+    ($key:ident, $label:expr, $group:ident, $part:expr, $min:expr, $max:expr, $def:expr, $fmt:ident, $needs:expr) => {
+        Field {
+            key: stringify!($key),
+            label: $label,
+            group: Group::$group,
+            part: $part,
+            min: $min,
+            max: $max,
+            def: $def,
+            fmt: Fmt::$fmt,
+            needs: $needs,
+            get: |r| r.$key as f32,
+            set: |r, v| r.$key = v as _,
+        }
+    };
+}
+
+pub static FIELDS: &[Field] = &[
+    field!(exposure, "Exposure", Light, None, -5.0, 5.0, 0.0, Ev),
+    field!(brightness, "Brightness", Light, None, -1.0, 1.0, 0.0, Percent),
+    field!(contrast, "Contrast", Light, None, -1.0, 1.0, 0.0, Percent),
+    field!(highlights, "Highlights", Light, None, -1.0, 1.0, 0.0, Percent),
+    field!(shadows, "Shadows", Light, None, -1.0, 1.0, 0.0, Percent),
+    field!(whites, "Whites", Light, None, -1.0, 1.0, 0.0, Percent),
+    field!(blacks, "Blacks", Light, None, -1.0, 1.0, 0.0, Percent),
+    field!(wb_temp, "Temperature", Colour, None, 2000.0, 12000.0, 5500.0, Kelvin),
+    field!(wb_tint, "Tint", Colour, None, -1.0, 1.0, 0.0, Percent),
+    field!(vibrance, "Vibrance", Colour, None, -1.0, 1.0, 0.0, Percent),
+    field!(saturation, "Saturation", Colour, None, -1.0, 1.0, 0.0, Percent),
+    field!(bw_amount, "Amount", Bw, None, 0.0, 1.0, 0.0, Amount),
+    field!(split_shadow_sat, "Shadows", Split, None, 0.0, 1.0, 0.0, Amount),
+    field!(split_highlight_sat, "Highlights", Split, None, 0.0, 1.0, 0.0, Amount),
+    field!(split_balance, "Balance", Split, None, -1.0, 1.0, 0.0, Percent),
+    field!(vignette_amount, "Amount", Effects, Some("Vignette"), -1.0, 1.0, 0.0, Percent),
+    field!(vignette_midpoint, "Size", Effects, None, 0.0, 1.0, 0.5, Amount, Some("vignette_amount")),
+    field!(vignette_feather, "Feather", Effects, None, 0.0, 1.0, 0.5, Amount, Some("vignette_amount")),
+    field!(vignette_roundness, "Roundness", Effects, None, 0.0, 1.0, 0.5, Amount, Some("vignette_amount")),
+    field!(matte, "Fade", Effects, Some("Film"), 0.0, 1.0, 0.0, Amount),
+    field!(grain_amount, "Grain", Effects, None, 0.0, 1.0, 0.0, Amount),
+    field!(grain_size, "Grain Size", Effects, None, 0.5, 4.0, 1.0, Plain, Some("grain_amount")),
+    field!(grain_roughness, "Grain Colour", Effects, None, 0.0, 1.0, 0.0, Amount, Some("grain_amount")),
+    field!(halation_amount, "Halation", Effects, Some("Glow"), 0.0, 1.0, 0.0, Amount),
+    field!(halation_radius, "Halation Radius", Effects, None, 0.0, 1.0, 0.5, Amount, Some("halation_amount")),
+    field!(bloom_amount, "Bloom", Effects, None, 0.0, 1.0, 0.0, Amount),
+    field!(bloom_threshold, "Bloom Threshold", Effects, None, 0.0, 1.0, 0.7, Amount, Some("bloom_amount")),
+    field!(bloom_radius, "Bloom Radius", Effects, None, 0.0, 1.0, 0.5, Amount, Some("bloom_amount")),
+    field!(sharpening, "Sharpening", Detail, None, 0.0, 1.0, 0.0, Amount),
+    field!(dehaze, "Dehaze", Detail, None, -1.0, 1.0, 0.0, Percent),
+];
+
+/// The 8 hue bands of Colour Mix and the B&W mixer (the server's order).
+const BANDS: [(&str, u32); 8] = [
+    ("Red", 0xff453a),
+    ("Orange", 0xff9f0a),
+    ("Yellow", 0xffd60a),
+    ("Green", 0x30d158),
+    ("Aqua", 0x40c8e0),
+    ("Blue", 0x0a84ff),
+    ("Purple", 0xbf5af2),
+    ("Magenta", 0xff375f),
+];
+
+/// A slider's value as people read it.
+fn show(f: &Field, v: f32) -> String {
+    match f.fmt {
+        Fmt::Percent => {
+            let n = (v * 100.0).round() as i32;
+            if n > 0 { format!("+{n}") } else { n.to_string() }
+        }
+        Fmt::Amount => ((v * 100.0).round() as i32).to_string(),
+        Fmt::Ev => format!("{}{:.2}", if v > 0.005 { "+" } else { "" }, v),
+        Fmt::Kelvin => format!("{} K", ((v / 50.0).round() * 50.0) as i32),
+        Fmt::Plain => format!("{v:.1}"),
+    }
+}
+
+/// Stored values are rounded so recipes stay tidy (and equal when they look equal).
+fn tidy(f: &Field, v: f32) -> f32 {
+    let v = v.clamp(f.min, f.max);
+    match f.fmt {
+        Fmt::Kelvin => (v / 10.0).round() * 10.0,
+        Fmt::Ev => (v * 100.0).round() / 100.0,
+        _ => (v * 1000.0).round() / 1000.0,
+    }
+}
+
+// ------------------------------------------------------------------ state
+
+/// Which slider is being dragged: a recipe field, or a band value of Colour Mix / B&W, or a
+/// split-tone hue.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Knob {
+    Field(usize),
+    /// band, 0 = hue / 1 = sat / 2 = lum
+    Hsl(usize, usize),
+    Bw(usize),
+    /// false = shadows, true = highlights
+    SplitHue(bool),
+}
+
+impl Knob {
+    fn range(self) -> (f32, f32, f32) {
+        match self {
+            Knob::Field(i) => (FIELDS[i].min, FIELDS[i].max, FIELDS[i].def),
+            Knob::SplitHue(_) => (0.0, 360.0, 0.0),
+            _ => (-1.0, 1.0, 0.0),
+        }
+    }
+
+    fn get(self, r: &Recipe) -> f32 {
+        match self {
+            Knob::Field(i) => (FIELDS[i].get)(r),
+            Knob::Hsl(b, c) => r.hsl.get(b * 3 + c).copied().unwrap_or(0.0),
+            Knob::Bw(b) => r.bw_mixer.get(b).copied().unwrap_or(0.0),
+            Knob::SplitHue(hi) => hue_of(&if hi { &r.split_highlight_hex } else { &r.split_shadow_hex }),
+        }
+    }
+
+    fn set(self, r: &mut Recipe, v: f32) {
+        let (lo, hi, _) = self.range();
+        let v = v.clamp(lo, hi);
+        match self {
+            Knob::Field(i) => (FIELDS[i].set)(r, tidy(&FIELDS[i], v)),
+            Knob::Hsl(b, c) => {
+                r.hsl.resize(24, 0.0);
+                r.hsl[b * 3 + c] = (v * 1000.0).round() / 1000.0;
+            }
+            Knob::Bw(b) => {
+                r.bw_mixer.resize(8, 0.0);
+                r.bw_mixer[b] = (v * 1000.0).round() / 1000.0;
+            }
+            Knob::SplitHue(high) => {
+                let hex = if high { &mut r.split_highlight_hex } else { &mut r.split_shadow_hex };
+                *hex = with_hue(hex, v);
+            }
+        }
+    }
+
+    fn reset(self, r: &mut Recipe) {
+        match self {
+            Knob::SplitHue(high) => {
+                let d = Recipe::default();
+                if high {
+                    r.split_highlight_hex = d.split_highlight_hex;
+                } else {
+                    r.split_shadow_hex = d.split_shadow_hex;
+                }
+            }
+            k => k.set(r, k.range().2),
+        }
+    }
+}
+
+fn hsv(c: [f32; 3]) -> (f32, f32, f32) {
+    let [r, g, b] = c;
+    let mx = r.max(g).max(b);
+    let mn = r.min(g).min(b);
+    let d = mx - mn;
+    let h = if d == 0.0 {
+        0.0
+    } else if mx == r {
+        60.0 * ((g - b) / d).rem_euclid(6.0)
+    } else if mx == g {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    (h, if mx == 0.0 { 0.0 } else { d / mx }, mx)
+}
+
+fn from_hsv(h: f32, s: f32, v: f32) -> [f32; 3] {
+    let c = v * s;
+    let x = c * (1.0 - ((h / 60.0).rem_euclid(2.0) - 1.0).abs());
+    let m = v - c;
+    let (r, g, b) = match (h.rem_euclid(360.0) / 60.0) as i32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    [r + m, g + m, b + m]
+}
+
+fn hue_of(hex: &str) -> f32 {
+    hsv(hex_rgb(hex)).0
+}
+
+/// The same colour turned to hue `h` (its saturation and brightness kept; a grey gets some).
+fn with_hue(hex: &str, h: f32) -> String {
+    let (_, s, v) = hsv(hex_rgb(hex));
+    rgb_hex(from_hsv(h, if s < 0.05 { 0.6 } else { s }, if v < 0.05 { 0.5 } else { v }))
+}
+
+/// Tracks that pick a colour show it: the colours along the track, left to right.
+fn track_colours(k: Knob) -> Option<Vec<u32>> {
+    let hue = |h: f32| {
+        let [r, g, b] = from_hsv(h.rem_euclid(360.0), 0.85, 0.95);
+        ((r * 255.0) as u32) << 16 | ((g * 255.0) as u32) << 8 | (b * 255.0) as u32
+    };
+    let centre = |b: usize| [0.0, 30.0, 55.0, 120.0, 180.0, 215.0, 270.0, 315.0][b];
+    match k {
+        Knob::Field(i) => match FIELDS[i].key {
+            "wb_temp" => Some(vec![0x3d7bff, 0xb8c6d8, 0xffb347]),
+            "wb_tint" => Some(vec![0x34c759, 0xb8b8b8, 0xe040c8]),
+            "saturation" | "vibrance" => Some(vec![0x8e8e93, 0xff3b30, 0xffcc00, 0x34c759, 0x007aff]),
+            _ => None,
+        },
+        Knob::SplitHue(_) => Some((0..=6).map(|i| hue(i as f32 * 60.0)).collect()),
+        Knob::Hsl(b, 0) => Some((0..=4).map(|i| hue(centre(b) - 30.0 + i as f32 * 15.0)).collect()),
+        Knob::Hsl(b, 1) => Some(vec![0x8e8e93, hue(centre(b))]),
+        Knob::Hsl(b, _) => Some(vec![0x000000, hue(centre(b)), 0xffffff]),
+        Knob::Bw(_) => None,
+    }
+}
+
+/// A track drawn as gradient segments between `colours`.
+fn gradient_track(colours: &[u32], w: f32) -> impl IntoElement {
+    let n = colours.len().saturating_sub(1).max(1);
+    let seg = w / n as f32;
+    div().absolute().inset_0().rounded_full().overflow_hidden().flex().children(colours.windows(2).map(move |p| {
+        div().w(px(seg)).h_full().bg(gpui::linear_gradient(
+            90.,
+            gpui::linear_color_stop(rgb(p[0]), 0.),
+            gpui::linear_color_stop(rgb(p[1]), 1.),
+        ))
+    }))
+}
+
+fn hex_u32(hex: &str) -> u32 {
+    let [r, g, b] = hex_rgb(hex);
+    ((r * 255.0) as u32) << 16 | ((g * 255.0) as u32) << 8 | (b * 255.0) as u32
+}
+
+pub struct Rendered {
+    pub img: Arc<RenderImage>,
+    pub size: (u32, u32),
+    pub hist: Hist,
+}
+
+struct Drag {
+    knob: Knob,
+    x0: f32,
+    v0: f32,
+    /// Track width (px) the drag maps to the knob's whole range.
+    w: f32,
+}
+
+pub struct Editor {
+    pub id: String,
+    pub recipe: Recipe,
+    /// What the photo had when editing began (None: unedited). Revert goes back to it.
+    opened: Option<Recipe>,
+    preset: Option<i64>,
+    /// The last recipe written to the server.
+    saved: Option<Recipe>,
+    save_gen: u64,
+    undo: Vec<Recipe>,
+    redo: Vec<Recipe>,
+    base: Option<Arc<Image>>,
+    /// The base scaled for the screen (long edge), reused while it fits.
+    work: Option<Arc<Image>>,
+    pub shown: Option<Rendered>,
+    before: Option<Rendered>,
+    busy: bool,
+    again: bool,
+    want_le: usize,
+    pub compare: bool,
+    pub error: Option<String>,
+    drag: Option<Drag>,
+    bypass: HashSet<Group>,
+    band: usize,
+    luts: HashMap<String, Arc<Lut>>,
+    lut_loading: HashSet<String>,
+    wheel_at: Option<Instant>,
+}
+
+impl Editor {
+    fn new(id: String) -> Editor {
+        Editor {
+            id,
+            recipe: Recipe::default(),
+            opened: None,
+            preset: None,
+            saved: None,
+            save_gen: 0,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            base: None,
+            work: None,
+            shown: None,
+            before: None,
+            busy: false,
+            again: false,
+            want_le: 0,
+            compare: false,
+            error: None,
+            drag: None,
+            bypass: HashSet::new(),
+            band: 0,
+            luts: HashMap::new(),
+            lut_loading: HashSet::new(),
+            wheel_at: None,
+        }
+    }
+
+    /// What gets rendered and saved: the recipe without the bypassed groups.
+    fn effective(&self) -> Recipe {
+        let mut r = self.recipe.clone();
+        for g in &self.bypass {
+            g.neutral(&mut r);
+        }
+        r
+    }
+
+    /// The image to show now and its pixel size.
+    pub fn image(&self) -> Option<&Rendered> {
+        if self.compare { self.before.as_ref().or(self.shown.as_ref()) } else { self.shown.as_ref() }
+    }
+}
+
+fn hist_of(rgb: &[u8]) -> Hist {
+    let mut bins = [[0u32; 64]; 3];
+    for p in rgb.chunks_exact(3).step_by(3) {
+        for c in 0..3 {
+            bins[c][(p[c] >> 2) as usize] += 1;
+        }
+    }
+    Hist::from_bins(&bins)
+}
+
+/// Renders `recipe` on the base scaled to `le` (reusing `work` when it already is).
+fn render_job(base: Arc<Image>, work: Option<Arc<Image>>, le: usize, recipe: Recipe, lut: Option<Arc<Lut>>) -> (Arc<Image>, Rendered) {
+    // the base scaled as the server scales it for a preview (same pixels in, same look out)
+    let size = p3k_render::resize::thumbnail_size(base.w, base.h, le);
+    let work = match work {
+        Some(w) if (w.w, w.h) == size => w,
+        _ => Arc::new(base.thumbnail(le)),
+    };
+    let out = p3k_render::render(&work, &recipe, lut.as_deref());
+    let mut rgb8 = out.to_rgb8();
+    p3k_render::sharpen::output(&mut rgb8, out.w, out.h, recipe.sharpening);
+    let hist = hist_of(&rgb8);
+    let mut bgra = vec![255u8; out.w * out.h * 4];
+    for (o, c) in bgra.chunks_exact_mut(4).zip(rgb8.chunks_exact(3)) {
+        o[0] = c[2];
+        o[1] = c[1];
+        o[2] = c[0];
+    }
+    let frame = image::RgbaImage::from_raw(out.w as u32, out.h as u32, bgra).expect("frame size");
+    let img = Arc::new(RenderImage::new([image::Frame::new(frame)]));
+    (work, Rendered { img, size: (out.w as u32, out.h as u32), hist })
+}
+
+// ------------------------------------------------------------------ session
+
+impl Photos {
+    pub fn editing(&self) -> bool {
+        self.editor.is_some() && self.viewer_open()
+    }
+
+    /// Edit mode for the viewer's photo.
+    pub fn start_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.viewer.as_ref().filter(|v| v.closing.is_none()).map(|v| v.id.clone()) else { return };
+        if self.lib.get(&id).is_none_or(|i| i.is_video() || i.deleted_at.is_some()) {
+            return;
+        }
+        if self.editor.as_ref().is_some_and(|e| e.id == id) {
+            return;
+        }
+        self.flush_edit(cx);
+        if let Some(v) = self.viewer.as_mut() {
+            v.info = false;
+            v.reset_zoom();
+        }
+        self.editor = Some(Editor::new(id.clone()));
+        cx.spawn(async move |this, cx| {
+            let id2 = id.clone();
+            let got = cx
+                .background_executor()
+                .spawn(async move {
+                    let edit = api::get_edit(&id2).map_err(|e| e.to_string())?;
+                    let bytes = api::base_image(&id2).map_err(|e| e.to_string())?;
+                    let im = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
+                    Ok::<_, String>((edit, Image::from_dynamic(&im)))
+                })
+                .await;
+            let _ = this.update(cx, |t, cx| {
+                let Some(e) = t.editor.as_mut().filter(|e| e.id == id) else { return };
+                match got {
+                    Ok((edit, base)) => {
+                        if let Some((v, preset)) = edit {
+                            let r = Recipe::from_json(&v);
+                            e.opened = Some(r.clone());
+                            e.saved = Some(r.clone());
+                            e.recipe = r;
+                            e.preset = preset;
+                        }
+                        e.base = Some(Arc::new(base));
+                        t.render_edit(cx);
+                    }
+                    Err(err) => e.error = Some(err),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Leaves Edit mode (the edit is saved).
+    pub fn end_edit(&mut self, cx: &mut Context<Self>) {
+        self.flush_edit(cx);
+        if let Some(e) = self.editor.take() {
+            for r in [e.shown, e.before].into_iter().flatten() {
+                cx.drop_image(r.img, None);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Puts the recipe the photo had when editing began back (and stays in Edit).
+    pub fn revert_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = self.editor.as_mut() else { return };
+        let to = e.opened.clone().unwrap_or_default();
+        if to == e.recipe {
+            return;
+        }
+        e.undo.push(e.recipe.clone());
+        e.redo.clear();
+        e.recipe = to;
+        self.edit_changed(true, cx);
+    }
+
+    /// Back to the original photo (no adjustments at all).
+    pub fn reset_all_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = self.editor.as_mut() else { return };
+        if e.recipe.is_identity() {
+            return;
+        }
+        e.undo.push(e.recipe.clone());
+        e.redo.clear();
+        // keep what isn't an adjustment (export settings, unknown fields)
+        e.recipe = Recipe { export: e.recipe.export.clone(), extra: e.recipe.extra.clone(), ..Recipe::default() };
+        e.bypass.clear();
+        self.edit_changed(true, cx);
+    }
+
+    pub fn edit_undo(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = self.editor.as_mut() else { return };
+        let Some(r) = e.undo.pop() else { return };
+        e.redo.push(std::mem::replace(&mut e.recipe, r));
+        self.edit_changed(true, cx);
+    }
+
+    pub fn edit_redo(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = self.editor.as_mut() else { return };
+        let Some(r) = e.redo.pop() else { return };
+        e.undo.push(std::mem::replace(&mut e.recipe, r));
+        self.edit_changed(true, cx);
+    }
+
+    pub fn toggle_compare(&mut self, cx: &mut Context<Self>) {
+        if let Some(e) = self.editor.as_mut() {
+            e.compare = !e.compare;
+            cx.notify();
+        }
+    }
+
+    /// One discrete change (not a drag step): undo point, render, save soon.
+    fn edit_apply(&mut self, f: impl FnOnce(&mut Recipe), cx: &mut Context<Self>) {
+        let Some(e) = self.editor.as_mut() else { return };
+        let before = e.recipe.clone();
+        f(&mut e.recipe);
+        if e.recipe == before {
+            return;
+        }
+        e.undo.push(before);
+        e.redo.clear();
+        self.edit_changed(true, cx);
+    }
+
+    /// The recipe changed: render it, and save it a moment later (`save`).
+    fn edit_changed(&mut self, save: bool, cx: &mut Context<Self>) {
+        if let Some(e) = self.editor.as_mut() {
+            e.compare = false;
+        }
+        self.render_edit(cx);
+        if save {
+            self.save_soon(cx);
+        }
+        cx.notify();
+    }
+
+    fn save_soon(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = self.editor.as_mut() else { return };
+        e.save_gen += 1;
+        let (n, id) = (e.save_gen, e.id.clone());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_AFTER).await;
+            let _ = this.update(cx, |t, cx| {
+                if t.editor.as_ref().is_some_and(|e| e.id == id && e.save_gen == n && e.drag.is_none()) {
+                    t.flush_edit(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Writes the recipe now if it changed since the last save (an all-neutral one clears the
+    /// edit).
+    pub fn flush_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = self.editor.as_mut() else { return };
+        if e.base.is_none() {
+            return;
+        }
+        let r = e.effective();
+        let unchanged = match &e.saved {
+            Some(s) => *s == r,
+            None => r.is_identity(),
+        };
+        if unchanged {
+            return;
+        }
+        e.saved = Some(r.clone());
+        // a preset link survives only while the photo still has exactly the preset's look
+        // (the server drops the link on a save without it: a manual change)
+        let preset = e.preset.filter(|_| e.opened.as_ref() == Some(&r));
+        let id = e.id.clone();
+        let clear = r.is_identity() && r.extra.is_empty();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    if clear {
+                        api::clear_edit(&id)
+                    } else {
+                        api::put_edit(&id, &r.to_json(), preset)
+                    }
+                })
+                .await;
+            if let Err(err) = res {
+                let _ = this.update(cx, |t, cx| t.toast(format!("Couldn't save the edit: {err}"), false, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// The long edge to render at: the photo's size on screen (zoom included), in steps so a
+    /// small resize doesn't rescale.
+    fn edit_le(&self, window: &Window) -> usize {
+        let (_, fit) = self.stage();
+        let zoom = self.viewer.as_ref().map(|v| v.zoom).unwrap_or(1.0);
+        let px = fit.w.max(fit.h) * window.scale_factor() * zoom;
+        (((px / 256.0).ceil() * 256.0) as usize).clamp(512, 4096)
+    }
+
+    /// Re-renders when the photo's size on screen changed.
+    pub fn edit_frame(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let le = self.edit_le(window);
+        let Some(e) = self.editor.as_mut() else { return };
+        let base_le = e.base.as_ref().map(|b| b.w.max(b.h)).unwrap_or(0);
+        if e.base.is_some() && le.min(base_le) != e.want_le.min(base_le) {
+            e.want_le = le;
+            self.render_edit(cx);
+        }
+    }
+
+    /// Renders the current recipe (one render at a time; changes meanwhile render next).
+    fn render_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = self.editor.as_mut() else { return };
+        let Some(base) = e.base.clone() else { return };
+        if e.busy {
+            e.again = true;
+            return;
+        }
+        let recipe = e.effective();
+        // a look not loaded yet: fetch it, render without it meanwhile
+        let lut = match &recipe.lut {
+            Some(spec) => match e.luts.get(&spec.name) {
+                Some(l) => Some(l.clone()),
+                None => {
+                    self.load_lut(spec.name.clone(), cx);
+                    None
+                }
+            },
+            None => None,
+        };
+        let e = self.editor.as_mut().unwrap();
+        if e.want_le == 0 {
+            e.want_le = 1536;
+        }
+        e.busy = true;
+        e.again = false;
+        let (id, le, work) = (e.id.clone(), e.want_le, e.work.clone());
+        let need_before = e.before.is_none();
+        cx.spawn(async move |this, cx| {
+            let b2 = base.clone();
+            let (work, shown) = cx.background_executor().spawn(async move { render_job(b2, work, le, recipe, lut) }).await;
+            let before = if need_before {
+                let w = work.clone();
+                Some(cx.background_executor().spawn(async move { render_job(base, Some(w), le, Recipe::default(), None).1 }).await)
+            } else {
+                None
+            };
+            let _ = this.update(cx, |t, cx| {
+                let Some(e) = t.editor.as_mut().filter(|e| e.id == id) else {
+                    cx.drop_image(shown.img, None);
+                    return;
+                };
+                e.busy = false;
+                e.work = Some(work);
+                if let Some(old) = e.shown.replace(shown) {
+                    cx.drop_image(old.img, None);
+                }
+                if let Some(b) = before {
+                    if let Some(old) = e.before.replace(b) {
+                        cx.drop_image(old.img, None);
+                    }
+                }
+                if e.again {
+                    t.render_edit(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_lut(&mut self, name: String, cx: &mut Context<Self>) {
+        let Some(e) = self.editor.as_mut() else { return };
+        if !e.lut_loading.insert(name.clone()) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let n2 = name.clone();
+            let got = cx.background_executor().spawn(async move { api::lut_png(&n2).ok().and_then(|b| Lut::from_png(&b).ok()) }).await;
+            let _ = this.update(cx, |t, cx| {
+                let Some(e) = t.editor.as_mut() else { return };
+                match got {
+                    Some(l) => {
+                        e.luts.insert(name, Arc::new(l));
+                        t.render_edit(cx);
+                    }
+                    None => t.toast(format!("Couldn't load the look “{name}”"), false, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn auto_edit(&mut self, light_only: bool, cx: &mut Context<Self>) {
+        let Some(id) = self.editor.as_ref().map(|e| e.id.clone()) else { return };
+        cx.spawn(async move |this, cx| {
+            let id2 = id.clone();
+            let got = cx.background_executor().spawn(async move { api::auto_adjust(&id2, light_only) }).await;
+            let _ = this.update(cx, |t, cx| match got {
+                Ok(s) => {
+                    if t.editor.as_ref().is_some_and(|e| e.id == id) {
+                        t.edit_apply(
+                            |r| {
+                                let mut v = serde_json::to_value(&*r).unwrap_or_default();
+                                if let (Some(dst), Some(src)) = (v.as_object_mut(), s.as_object()) {
+                                    for (k, x) in src {
+                                        dst.insert(k.clone(), x.clone());
+                                    }
+                                }
+                                *r = Recipe::from_json(&v);
+                            },
+                            cx,
+                        );
+                    }
+                }
+                Err(e) => t.toast(format!("Auto didn't work: {e}"), false, cx),
+            });
+        })
+        .detach();
+    }
+
+    // ------------------------------------------------------------------ sliders
+
+    fn knob_down(&mut self, knob: Knob, ev: &MouseDownEvent, w: f32, cx: &mut Context<Self>) {
+        let Some(e) = self.editor.as_mut() else { return };
+        if ev.click_count >= 2 {
+            let before = e.recipe.clone();
+            knob.reset(&mut e.recipe);
+            if e.recipe != before {
+                e.undo.push(before);
+                e.redo.clear();
+                self.edit_changed(true, cx);
+            }
+            return;
+        }
+        e.undo.push(e.recipe.clone());
+        e.redo.clear();
+        e.drag = Some(Drag { knob, x0: f32::from(ev.position.x), v0: knob.get(&e.recipe), w });
+        cx.notify();
+    }
+
+    fn knob_move(&mut self, x: f32, fine: bool, cx: &mut Context<Self>) {
+        let Some(e) = self.editor.as_mut() else { return };
+        let Some(d) = e.drag.as_ref() else { return };
+        let (lo, hi, _) = d.knob.range();
+        let k = if fine { 0.1 } else { 1.0 };
+        let v = d.v0 + (x - d.x0) / d.w.max(1.0) * (hi - lo) * k;
+        let knob = d.knob;
+        let old = knob.get(&e.recipe);
+        knob.set(&mut e.recipe, v);
+        if (knob.get(&e.recipe) - old).abs() > 1e-6 {
+            self.edit_changed(false, cx);
+        }
+    }
+
+    fn knob_up(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = self.editor.as_mut() else { return };
+        if e.drag.take().is_none() {
+            return;
+        }
+        // a press without a change leaves no undo step
+        if e.undo.last() == Some(&e.recipe) {
+            e.undo.pop();
+        }
+        self.save_soon(cx);
+        cx.notify();
+    }
+
+    fn knob_wheel(&mut self, knob: Knob, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        let dy = match ev.delta {
+            ScrollDelta::Lines(l) => -l.y,
+            ScrollDelta::Pixels(p) => -f32::from(p.y) / 40.0,
+        };
+        if dy.abs() < 0.01 {
+            return;
+        }
+        let (lo, hi, _) = knob.range();
+        let step = (hi - lo) / 200.0 * if ev.modifiers.alt || ev.modifiers.shift { 0.2 } else { 1.0 };
+        let Some(e) = self.editor.as_mut() else { return };
+        let before = e.recipe.clone();
+        knob.set(&mut e.recipe, knob.get(&before) + dy * step);
+        if e.recipe != before {
+            // a run of wheel steps is one undo step
+            if e.wheel_at.is_none_or(|t| t.elapsed() > Duration::from_millis(800)) {
+                e.undo.push(before);
+                e.redo.clear();
+            }
+            e.wheel_at = Some(Instant::now());
+            self.edit_changed(true, cx);
+        }
+    }
+
+    // ------------------------------------------------------------------ drawing
+
+    pub fn edit_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let e = self.editor.as_ref();
+        let (can_undo, can_redo) = e.map(|e| (!e.undo.is_empty(), !e.redo.is_empty())).unwrap_or_default();
+        let compare = e.is_some_and(|e| e.compare);
+        let changed = e.is_some_and(|e| e.opened.clone().unwrap_or_default() != e.recipe);
+        let edited = e.is_some_and(|e| !e.recipe.is_identity());
+        let name = e.and_then(|e| self.lib.get(&e.id)).map(|i| i.filename.clone()).unwrap_or_default();
+        let text_button = |id: &'static str, label: &'static str, on: bool, enabled: bool| {
+            div()
+                .id(id)
+                .h(px(32.))
+                .px(px(12.))
+                .flex()
+                .items_center()
+                .rounded_full()
+                .text_size(px(12.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .when(enabled, |d| d.cursor_pointer())
+                .when(!enabled, |d| d.opacity(0.4))
+                .when(on, |d| d.bg(rgb(pal().accent)).text_color(rgb(0xffffff)))
+                .child(label)
+        };
+        lumen_ui::chrome::toolbar()
+            .child(div().pl(px(8.)).pr(px(4.)).child(lumen_ui::chrome::traffic_lights(window)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .flex_shrink(1.)
+                    .child(div().text_size(px(15.)).font_weight(gpui::FontWeight::BOLD).child("Edit"))
+                    .child(div().text_size(px(11.)).text_color(rgba(0xffffffa0)).truncate().child(name)),
+            )
+            .child(div().flex_1())
+            .child(
+                capsule("e-auto").child(
+                    text_button("e-auto-btn", "Auto", false, true)
+                        .tooltip(tip("Automatic adjustments (right-click: light only)"))
+                        .on_click(cx.listener(|this, _, _, cx| this.auto_edit(false, cx)))
+                        .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| this.auto_edit(true, cx))),
+                ),
+            )
+            .child(
+                capsule("e-compare").child(
+                    text_button("e-compare-btn", "Before", compare, edited)
+                        .tooltip(tip("Show the original (\\)"))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_compare(cx))),
+                ),
+            )
+            .child(
+                capsule("e-history")
+                    .child(
+                        capsule_button("e-undo", "edit-undo", can_undo, false)
+                            .tooltip(tip("Undo (Ctrl+Z)"))
+                            .on_click(cx.listener(|this, _, _, cx| this.edit_undo(cx))),
+                    )
+                    .child(
+                        capsule_button("e-redo", "edit-redo", can_redo, false)
+                            .tooltip(tip("Redo (Ctrl+Shift+Z)"))
+                            .on_click(cx.listener(|this, _, _, cx| this.edit_redo(cx))),
+                    ),
+            )
+            .child(
+                capsule("e-revert").child(
+                    text_button("e-revert-btn", "Revert", false, changed)
+                        .tooltip(tip("Undo everything since Edit began"))
+                        .on_click(cx.listener(|this, _, _, cx| this.revert_edit(cx))),
+                ),
+            )
+            .child(
+                lumen_ui::controls::button_prominent("e-done", None, "Done")
+                    .tooltip(tip("Done (Esc)"))
+                    .on_click(cx.listener(|this, _, _, cx| this.end_edit(cx))),
+            )
+            .child(div().w(px(6.)))
+    }
+
+    /// The inspector: histogram, then the adjustment groups.
+    pub fn inspector(&mut self, area: Rect, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(e) = self.editor.as_ref() else { return div().into_any_element() };
+        let recipe = e.recipe.clone();
+        let dragging = e.drag.as_ref().map(|d| d.knob);
+        let mut body: Vec<AnyElement> = Vec::new();
+        match (&e.error, e.image()) {
+            (Some(err), _) => body.push(div().text_size(px(12.)).text_color(rgb(pal().danger)).child(format!("Couldn't open the photo for editing: {err}")).into_any_element()),
+            (None, Some(r)) => body.push(histogram(&r.hist).into_any_element()),
+            (None, None) => body.push(div().h(px(70.)).flex().items_center().justify_center().text_size(px(12.)).text_color(rgb(pal().text_dim)).child("Loading…").into_any_element()),
+        }
+        if recipe.light_leak.is_some() || recipe.film_border.is_some() || recipe.date_stamp {
+            body.push(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(pal().text_dim))
+                    .child("This edit has overlays (light leak, film border or date stamp): they show in exports, not here yet.")
+                    .into_any_element(),
+            );
+        }
+        for g in Group::ALL {
+            body.push(self.group_el(g, &recipe, dragging, cx));
+        }
+        // while a slider is held, follow the pointer anywhere in the window
+        if dragging.is_some() {
+            let this = cx.entity().downgrade();
+            body.push(
+                gpui::canvas(|_, _, _| (), move |_, _, window: &mut Window, _| {
+                    let t1 = this.clone();
+                    window.on_mouse_event(move |ev: &gpui::MouseMoveEvent, phase, _, cx| {
+                        if phase == gpui::DispatchPhase::Capture {
+                            let fine = ev.modifiers.alt || ev.modifiers.shift;
+                            let _ = t1.update(cx, |t, cx| t.knob_move(f32::from(ev.position.x), fine, cx));
+                        }
+                    });
+                    let t2 = this.clone();
+                    window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, _, cx| {
+                        if phase == gpui::DispatchPhase::Capture {
+                            let _ = t2.update(cx, |t, cx| t.knob_up(cx));
+                        }
+                    });
+                })
+                .absolute()
+                .size_0()
+                .into_any_element(),
+            );
+        }
+        let _ = window;
+        div()
+            .id("e-inspector")
+            .absolute()
+            .top(px(area.y))
+            .right(px(10.))
+            .bottom(px(10.))
+            .w(px(PANEL_W))
+            .text_color(rgb(pal().text))
+            .bg(rgb(pal().popover_bg))
+            .rounded(px(14.))
+            .border_1()
+            .border_color(rgba(pal().hairline))
+            .shadow_lg()
+            .overflow_y_scroll()
+            .occlude()
+            .p(px(14.))
+            // the column inside the scroll area: children keep their height (a flex column the
+            // size of the panel would squeeze them when the groups overflow it)
+            .child(div().flex().flex_col().gap(px(10.)).children(body))
+            .into_any_element()
+    }
+
+    fn group_el(&mut self, g: Group, r: &Recipe, dragging: Option<Knob>, cx: &mut Context<Self>) -> AnyElement {
+        let folded = self.edit_folded.contains(g.key());
+        let e = self.editor.as_ref().unwrap();
+        let off = e.bypass.contains(&g);
+        let edited = g.edited(r);
+        let band = e.band;
+        let dim = pal().text_dim;
+        let header = div()
+            .id(("e-group", g as usize))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .h(px(26.))
+            .cursor_pointer()
+            .child(symbol(if folded { "pan-end" } else { "pan-down" }, 12., dim))
+            .child(div().text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).when(off, |d| d.text_color(rgb(dim))).child(g.title()))
+            .when(edited, |d| d.child(div().size(px(6.)).rounded_full().bg(rgb(if off { dim } else { pal().accent }))))
+            .child(div().flex_1())
+            .when(edited, |d| {
+                d.child(
+                    div()
+                        .id(("e-reset", g as usize))
+                        .px(px(6.))
+                        .h(px(20.))
+                        .rounded(px(5.))
+                        .flex()
+                        .items_center()
+                        .text_size(px(11.))
+                        .text_color(rgb(dim))
+                        .hover(|s| s.bg(rgba(pal().hover)))
+                        .child("Reset")
+                        .tooltip(tip(format!("Reset {}", g.title())))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.edit_apply(|r| g.neutral(r), cx);
+                            if let Some(e) = this.editor.as_mut() {
+                                e.bypass.remove(&g);
+                            }
+                        })),
+                )
+                .child(
+                    div()
+                        .id(("e-bypass", g as usize))
+                        .size(px(20.))
+                        .rounded(px(5.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .hover(|s| s.bg(rgba(pal().hover)))
+                        .child(symbol(if off { "view-conceal" } else { "view-reveal" }, 13., if off { dim } else { pal().text }))
+                        .tooltip(tip(if off { "Turn on" } else { "Turn off (compare)" }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(e) = this.editor.as_mut() {
+                                if !e.bypass.remove(&g) {
+                                    e.bypass.insert(g);
+                                }
+                            }
+                            this.edit_changed(true, cx);
+                        })),
+                )
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.edit_folded.remove(g.key()) {
+                    this.edit_folded.insert(g.key().to_string());
+                }
+                cx.notify();
+            }));
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if !folded {
+            match g {
+                Group::Mix => {
+                    rows.push(self.swatches("e-mix", band, |i| r.hsl.get(i * 3..i * 3 + 3).is_some_and(|v| v.iter().any(|x| x.abs() > 1e-4)), cx));
+                    for (c, label) in ["Hue", "Saturation", "Luminance"].into_iter().enumerate() {
+                        let k = Knob::Hsl(band, c);
+                        rows.push(self.slider_row(k, label, (k.get(r) * 100.0).round() as i32, r, dragging, None, cx));
+                    }
+                }
+                Group::Bw => {
+                    let i = FIELDS.iter().position(|f| f.key == "bw_amount").unwrap();
+                    rows.push(self.field_row(i, r, dragging, cx));
+                    if r.bw_amount > 0.0 {
+                        for (b, (name, color)) in BANDS.iter().enumerate() {
+                            let k = Knob::Bw(b);
+                            rows.push(self.slider_row(k, name, (k.get(r) * 100.0).round() as i32, r, dragging, Some(*color), cx));
+                        }
+                    }
+                }
+                Group::Split => {
+                    for (high, label) in [(false, "Shadow Hue"), (true, "Highlight Hue")] {
+                        let k = Knob::SplitHue(high);
+                        let hex = if high { &r.split_highlight_hex } else { &r.split_shadow_hex };
+                        rows.push(self.slider_row(k, label, k.get(r).round() as i32, r, dragging, Some(hex_u32(hex)), cx));
+                        let key = if high { "split_highlight_sat" } else { "split_shadow_sat" };
+                        let i = FIELDS.iter().position(|f| f.key == key).unwrap();
+                        rows.push(self.field_row(i, r, dragging, cx));
+                    }
+                    let i = FIELDS.iter().position(|f| f.key == "split_balance").unwrap();
+                    rows.push(self.field_row(i, r, dragging, cx));
+                }
+                _ => {
+                    let on = |key: &str| FIELDS.iter().find(|f| f.key == key).is_some_and(|f| ((f.get)(r) - f.def).abs() > 1e-4);
+                    for (i, f) in FIELDS.iter().enumerate().filter(|(_, f)| f.group == g && f.needs.is_none_or(|n| on(n))) {
+                        if let Some(p) = f.part {
+                            rows.push(div().pt(px(4.)).text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(dim)).child(p.to_uppercase()).into_any_element());
+                        }
+                        rows.push(self.field_row(i, r, dragging, cx));
+                    }
+                }
+            }
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .pb(px(4.))
+            .border_b_1()
+            .border_color(rgba(pal().hairline))
+            .when(off, |d| d.opacity(0.55))
+            .child(header)
+            .children(rows)
+            .into_any_element()
+    }
+
+    /// The 8 hue bands; click one to adjust it (a dot marks the adjusted ones).
+    fn swatches(&self, id: &'static str, current: usize, adjusted: impl Fn(usize) -> bool, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .justify_between()
+            .py(px(4.))
+            .children(BANDS.iter().enumerate().map(|(i, (name, color))| {
+                div()
+                    .id((id, i))
+                    .relative()
+                    .size(px(24.))
+                    .rounded_full()
+                    .bg(rgb(*color))
+                    .cursor_pointer()
+                    .when(i == current, |d| d.border_2().border_color(rgb(pal().text)))
+                    .when(adjusted(i), |d| d.child(div().absolute().bottom(px(-7.)).left(px(10.)).size(px(4.)).rounded_full().bg(rgb(pal().text))))
+                    .tooltip(tip(*name))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(e) = this.editor.as_mut() {
+                            e.band = i;
+                        }
+                        cx.notify();
+                    }))
+            }))
+            .into_any_element()
+    }
+
+    fn field_row(&self, i: usize, r: &Recipe, dragging: Option<Knob>, cx: &mut Context<Self>) -> AnyElement {
+        let f = &FIELDS[i];
+        let k = Knob::Field(i);
+        let v = k.get(r);
+        let label = show(f, v);
+        self.slider_row_text(k, f.label, label, r, dragging, None, cx)
+    }
+
+    fn slider_row(&self, k: Knob, label: &str, n: i32, r: &Recipe, dragging: Option<Knob>, tint: Option<u32>, cx: &mut Context<Self>) -> AnyElement {
+        let text = match k {
+            Knob::SplitHue(_) => format!("{n}°"),
+            _ if n > 0 => format!("+{n}"),
+            _ => n.to_string(),
+        };
+        self.slider_row_text(k, label, text, r, dragging, tint, cx)
+    }
+
+    /// A label, the value, and a track filled from the neutral point to the value. Drag
+    /// anywhere on the row (Alt or Shift: fine), scroll to nudge, double-click to reset.
+    fn slider_row_text(&self, k: Knob, label: &str, value: String, r: &Recipe, dragging: Option<Knob>, tint: Option<u32>, cx: &mut Context<Self>) -> AnyElement {
+        const TRACK: f32 = PANEL_W - 32.0;
+        let (lo, hi, def) = k.range();
+        let v = k.get(r);
+        let pos = |x: f32| ((x - lo) / (hi - lo)).clamp(0.0, 1.0) * TRACK;
+        let (a, b) = (pos(def.min(v)), pos(def.max(v)));
+        let changed = match k {
+            Knob::SplitHue(_) => false,
+            _ => (v - def).abs() > 1e-4,
+        };
+        let held = dragging == Some(k);
+        let accent = tint.unwrap_or(pal().accent);
+        let colours = track_colours(k);
+        let key = format!("{k:?}");
+        div()
+            .id(gpui::SharedString::from(format!("e-row-{key}")))
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .cursor(gpui::CursorStyle::ResizeLeftRight)
+            .child(
+                div()
+                    .flex()
+                    .text_size(px(12.))
+                    .child(div().flex_1().when(tint.is_some(), |d| d.flex().items_center().gap(px(6.)).child(div().size(px(8.)).rounded_full().bg(rgb(accent)))).child(label.to_string()))
+                    .child(div().text_color(rgb(if changed || held { pal().text } else { pal().text_dim })).child(value)),
+            )
+            .child(
+                div()
+                    .relative()
+                    .w(px(TRACK))
+                    .h(px(4.))
+                    .rounded_full()
+                    .bg(rgba(pal().hairline))
+                    .when_some(colours, |d, c| d.child(gradient_track(&c, TRACK)))
+                    .when(track_colours(k).is_none(), |d| d.child(div().absolute().left(px(a)).w(px((b - a).max(0.0))).top_0().bottom_0().rounded_full().bg(rgb(accent))))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(pos(v) - 5.0))
+                            .top(px(-3.))
+                            .size(px(10.))
+                            .rounded_full()
+                            .bg(rgb(0xffffff))
+                            .border_1()
+                            .border_color(rgba(0x00000030))
+                            .when(held, |d| d.size(px(12.)).top(px(-4.)).left(px(pos(v) - 6.0))),
+                    ),
+            )
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.knob_down(k, ev, TRACK, cx)
+            }))
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                // only a deliberate scroll with a modifier nudges: plain scrolling scrolls the panel
+                if ev.modifiers.control || ev.modifiers.alt {
+                    cx.stop_propagation();
+                    this.knob_wheel(k, ev, cx)
+                }
+            }))
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fields_match_recipe_defaults() {
+        let d = Recipe::default();
+        for f in FIELDS {
+            assert_eq!((f.get)(&d), f.def, "{}", f.key);
+            assert!(f.min <= f.def && f.def <= f.max, "{}", f.key);
+        }
+        for g in Group::ALL {
+            assert!(!g.edited(&d), "{g:?}");
+        }
+    }
+
+    #[test]
+    fn knobs_set_and_reset() {
+        let mut r = Recipe::default();
+        let i = FIELDS.iter().position(|f| f.key == "wb_temp").unwrap();
+        Knob::Field(i).set(&mut r, 6543.0);
+        assert_eq!(r.wb_temp, 6540);
+        assert!(Group::Colour.edited(&r));
+        Knob::Hsl(2, 1).set(&mut r, 0.5);
+        assert_eq!(r.hsl[7], 0.5);
+        Knob::SplitHue(true).set(&mut r, 200.0);
+        assert!((hue_of(&r.split_highlight_hex) - 200.0).abs() < 2.0);
+        Group::Mix.neutral(&mut r);
+        Group::Colour.neutral(&mut r);
+        Group::Split.neutral(&mut r);
+        assert!(r.is_identity());
+    }
+
+    #[test]
+    fn labels() {
+        let f = |k: &str| FIELDS.iter().find(|f| f.key == k).unwrap();
+        assert_eq!(show(f("exposure"), 0.5), "+0.50");
+        assert_eq!(show(f("contrast"), -0.25), "-25");
+        assert_eq!(show(f("wb_temp"), 6540.0), "6550 K");
+        assert_eq!(show(f("grain_amount"), 0.3), "30");
+    }
+}

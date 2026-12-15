@@ -549,6 +549,8 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_toggle_zoom))
             .on_action(cx.listener(Self::on_toggle_info))
             .on_action(cx.listener(Self::on_edit))
+            .on_action(cx.listener(Self::on_compare_edit))
+            .on_action(cx.listener(Self::on_edit_in_web))
             .on_action(cx.listener(Self::on_toggle_ratings))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_show_shortcuts))

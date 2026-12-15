@@ -13,6 +13,7 @@
 pub mod blur;
 pub mod lut;
 pub mod recipe;
+pub mod resize;
 pub mod sharpen;
 
 use rayon::prelude::*;
@@ -64,6 +65,17 @@ impl Image {
             o[2] = (p[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
         });
         out
+    }
+
+    /// A smaller copy as the server makes it (Pillow's thumbnail, Lanczos, 8-bit): the input
+    /// of an edit preview. The pixels are 8-bit afterwards.
+    pub fn thumbnail(&self, long_edge: usize) -> Image {
+        let (ow, oh) = resize::thumbnail_size(self.w, self.h, long_edge);
+        if (ow, oh) == (self.w, self.h) {
+            return self.clone();
+        }
+        let px = resize::resample_rgb8(&self.to_rgb8(), self.w, self.h, ow, oh);
+        Image::from_rgb8(ow, oh, &px)
     }
 
     /// A smaller copy whose long edge is at most `long_edge` (box-filtered area average:

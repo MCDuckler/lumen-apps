@@ -97,6 +97,9 @@ pub struct Recipe {
     pub crop: Crop,
     pub lut: Option<LutSpec>,
     pub export: ExportSpec,
+    /// Fields this build doesn't know (a newer server's): kept so a save doesn't drop them.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for Recipe {
@@ -146,6 +149,7 @@ impl Default for Recipe {
             crop: Crop::default(),
             lut: None,
             export: ExportSpec::default(),
+            extra: serde_json::Map::new(),
         }
     }
 }
@@ -155,11 +159,37 @@ impl Recipe {
         serde_json::from_value(v.clone()).unwrap_or_default()
     }
 
+    /// As JSON for the server, numbers written the way they read (0.3, not 0.30000001192…).
+    pub fn to_json(&self) -> serde_json::Value {
+        fn clean(v: &mut serde_json::Value) {
+            match v {
+                serde_json::Value::Number(n) if n.is_f64() => {
+                    let f = n.as_f64().unwrap_or(0.0);
+                    if let Some(c) = (f as f32).to_string().parse::<f64>().ok().and_then(serde_json::Number::from_f64) {
+                        *n = c;
+                    }
+                }
+                serde_json::Value::Array(a) => a.iter_mut().for_each(clean),
+                serde_json::Value::Object(o) => o.values_mut().for_each(clean),
+                _ => {}
+            }
+        }
+        let mut v = serde_json::to_value(self).unwrap_or_default();
+        clean(&mut v);
+        v
+    }
+
     /// True when the tone sliders, colour, effects and geometry are all neutral.
     pub fn is_identity(&self) -> bool {
         let d = Recipe::default();
-        Recipe { export: d.export.clone(), sharpening: 0.0, ..self.clone() } == d
+        Recipe { export: d.export.clone(), sharpening: 0.0, extra: d.extra.clone(), ..self.clone() } == d
     }
+}
+
+/// 0..1 RGB → "#rrggbb".
+pub fn rgb_hex(c: [f32; 3]) -> String {
+    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", b(c[0]), b(c[1]), b(c[2]))
 }
 
 /// "#rgb" / "#rrggbb" → 0..1 RGB; grey for anything else (as the server).
@@ -173,5 +203,25 @@ pub fn hex_rgb(hex: &str) -> [f32; 3] {
     match (p(0), p(2), p(4)) {
         (Ok(r), Ok(g), Ok(b)) => [r, g, b],
         _ => [0.5; 3],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn keeps_unknown_fields() {
+        let v = serde_json::json!({"exposure": 0.5, "straighten": 1.5});
+        let r = Recipe::from_json(&v);
+        assert_eq!(r.exposure, 0.5);
+        assert_eq!(serde_json::to_value(&r).unwrap()["straighten"], 1.5);
+        assert!(!r.is_identity());
+        assert!(Recipe::default().is_identity());
+        assert_eq!(rgb_hex(hex_rgb("#1f3a7a")), "#1f3a7a");
+        let r = Recipe { exposure: 2.99, contrast: 0.3, ..Recipe::default() };
+        let j = r.to_json();
+        assert_eq!(j["exposure"].to_string(), "2.99");
+        assert_eq!(j["contrast"].to_string(), "0.3");
+        assert_eq!(j["wb_temp"], 5500);
     }
 }
