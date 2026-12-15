@@ -652,6 +652,45 @@ impl Photos {
         cx.notify();
     }
 
+    /// Another client (the PWA, the phone) saved or reverted the photo being edited: take its
+    /// recipe, unless this editor has a change of its own still to save (that one wins when it
+    /// saves). The remote change can be undone.
+    pub fn edit_changed_elsewhere(&mut self, rows: &[serde_json::Value], cx: &mut Context<Self>) {
+        let Some(id) = self.editor.as_ref().map(|e| e.id.clone()) else { return };
+        let hit = rows.iter().any(|r| {
+            matches!(r["kind"].as_str(), Some("edit" | "edit_delete")) && r["photo_id"].as_str() == Some(id.as_str()) && r["origin"].as_str() != Some(api::client_id())
+        });
+        if !hit {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let id2 = id.clone();
+            let Ok(edit) = cx.background_executor().spawn(async move { api::get_edit(&id2) }).await else { return };
+            let _ = this.update(cx, |t, cx| {
+                let Some(e) = t.editor.as_mut().filter(|e| e.id == id) else { return };
+                let saved = e.saved.clone().unwrap_or_default();
+                if e.drag.is_some() || e.crop_drag.is_some() || e.effective() != saved {
+                    return;
+                }
+                let (r, preset) = match edit {
+                    Some((v, p)) => (Recipe::from_json(&v), p),
+                    None => (Recipe::default(), None),
+                };
+                if r == e.recipe {
+                    return;
+                }
+                e.undo.push(std::mem::replace(&mut e.recipe, r.clone()));
+                e.redo.clear();
+                e.saved = Some(r.clone());
+                e.preset = preset.map(|p| (p, r));
+                e.bypass.clear();
+                t.render_edit(cx);
+                t.toast("Updated with changes from another device", false, cx);
+            });
+        })
+        .detach();
+    }
+
     /// Leaves Edit mode (the edit is saved).
     pub fn end_edit(&mut self, cx: &mut Context<Self>) {
         self.flush_edit(cx);

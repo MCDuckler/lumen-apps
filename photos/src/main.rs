@@ -408,6 +408,7 @@ impl Photos {
             return;
         }
         self.album_changes(&rows, cx);
+        self.edit_changed_elsewhere(&rows, cx);
         let follow = self.lib.apply(&rows);
         self.view_dirty = true;
         self.cache_dirty = true;
