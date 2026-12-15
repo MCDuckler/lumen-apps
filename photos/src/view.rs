@@ -69,7 +69,10 @@ impl Photos {
                 RowKind::Header(si) => {
                     let s = &self.layout.sections[si];
                     let months = self.tile < crate::MONTH_SECTIONS_BELOW;
-                    let title = if s.key.starts_with("imp:") {
+                    let sorted = crate::browse::section_title(&s.key);
+                    let title = if let Some(t) = sorted.clone() {
+                        t
+                    } else if s.key.starts_with("imp:") {
                         self.import_title(&s.key)
                     } else if s.key.starts_with("dup:") {
                         format!("{} copies", s.len)
@@ -78,7 +81,7 @@ impl Photos {
                     } else {
                         library::day_title(&s.key, today)
                     };
-                    let place = if s.key.starts_with("imp:") || s.key.starts_with("dup:") { None } else { self.section_place(s.start, s.len) };
+                    let place = if sorted.is_some() || s.key.starts_with("imp:") || s.key.starts_with("dup:") { None } else { self.section_place(s.start, s.len) };
                     let facts = match place {
                         Some(p) => format!("{} · {}", p, group_photos(s.len)),
                         None => group_photos(s.len),
@@ -551,6 +554,8 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_edit))
             .on_action(cx.listener(Self::on_compare_edit))
             .on_action(cx.listener(Self::on_crop_mode))
+            .on_action(cx.listener(Self::on_set_sort))
+            .on_action(cx.listener(Self::on_set_filter))
             .on_action(cx.listener(Self::on_adjust_dates))
             .on_action(cx.listener(Self::on_preset_apply))
             .on_action(cx.listener(Self::on_preset_update))
@@ -581,6 +586,7 @@ impl Render for Photos {
                             .child(
                                 chrome::scroll_edge()
                                     .child(self.toolbar(window, cx))
+                                    .children(self.chips_el(cx))
                                     .children(self.notice_el(cx))
                                     .child(chrome::scroll_edge_fade()),
                             )

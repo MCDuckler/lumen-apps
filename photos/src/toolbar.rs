@@ -126,6 +126,10 @@ impl Photos {
             commands::item_as("Camera Library", crate::SourceCamera).checked(self.source == Source::Camera),
             commands::item_as("Pictures Folders", crate::SourcePictures).checked(self.source == Source::Pictures),
             MenuItem::Separator,
+        ]);
+        items.extend(self.browse_menu_items());
+        items.extend([
+            MenuItem::Separator,
             commands::item(crate::ToggleRatings).checked(self.show_ratings),
             commands::item(crate::ZoomIn).enabled(all),
             commands::item(crate::ZoomOut).enabled(all),
@@ -191,6 +195,9 @@ impl Photos {
                     "published".to_string()
                 });
             }
+        }
+        if self.sort != crate::browse::Sort::Newest {
+            parts.push(format!("by {}", self.sort.label().to_lowercase()));
         }
         if self.scope != Scope::Deleted {
             match self.source {

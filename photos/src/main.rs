@@ -4,6 +4,7 @@
 
 mod api;
 mod commands;
+mod browse;
 mod crop;
 mod dates;
 mod editor;
@@ -133,6 +134,10 @@ pub struct Photos {
     pub find: find::Find,
     /// Section keys per position when the view has its own grouping (duplicates).
     pub group_keys: Option<Vec<String>>,
+    /// Sort and filter of the grid (C1); `unfiltered` = the place before the filter.
+    pub sort: browse::Sort,
+    pub filter: browse::Filter,
+    pub unfiltered: Vec<usize>,
     pub show_ratings: bool,
     sidebar_on: bool,
     pub folded: Vec<String>,
@@ -192,6 +197,9 @@ impl Photos {
             share: Default::default(),
             find: Default::default(),
             group_keys: None,
+            sort: saved.sort,
+            filter: browse::Filter::default(),
+            unfiltered: Vec::new(),
             show_ratings: saved.ratings,
             sidebar_on: saved.sidebar,
             folded: saved.folded.clone(),
@@ -334,6 +342,7 @@ impl Photos {
             ratings: self.show_ratings,
             sidebar: self.sidebar_on,
             folded: self.folded.clone(),
+            sort: self.sort,
         }
     }
 
@@ -464,6 +473,22 @@ impl Photos {
             }
             s => self.lib.view(s, self.source),
         };
+        self.unfiltered = self.view.clone();
+        if self.filter.active() {
+            let keep: Vec<bool> = self.view.iter().map(|&i| self.filter.admits(&self.lib.items[i])).collect();
+            let mut k = keep.iter();
+            self.view.retain(|_| *k.next().unwrap());
+            if let Some(g) = self.group_keys.as_mut() {
+                let mut k = keep.iter();
+                g.retain(|_| *k.next().unwrap());
+            }
+        }
+        // the collections with their own grouping keep their order
+        if !matches!(self.scope, Scope::Duplicates | Scope::Imported) {
+            if let Some(keys) = browse::order(&self.lib.items, &mut self.view, self.sort) {
+                self.group_keys = Some(keys);
+            }
+        }
         self.apply_search();
         self.view_gen += 1;
         let shown: HashSet<&str> = self.view.iter().map(|&i| self.lib.items[i].id.as_str()).collect();
@@ -520,7 +545,7 @@ impl Photos {
             gap: 2.0,
             pad: 14.0,
             header_h: 44.0,
-            top: lumen_ui::theme::TOOLBAR_H + 4.0,
+            top: lumen_ui::theme::TOOLBAR_H + 4.0 + self.chips_h(),
             bottom: 24.0,
         };
         self.layout = match self.level {
@@ -804,7 +829,7 @@ impl Photos {
         let Some(r) = self.layout.rect(pos) else { return };
         let vp = self.viewport.get();
         let top = self.scroll_y();
-        let head = lumen_ui::theme::TOOLBAR_H + 8.0;
+        let head = lumen_ui::theme::TOOLBAR_H + 8.0 + self.chips_h();
         let off = if r.y - head < top {
             r.y - head - 40.0
         } else if r.y + r.h > top + vp.h {
@@ -1320,6 +1345,12 @@ impl Photos {
     }
     fn on_source_pictures(&mut self, _: &SourcePictures, _: &mut Window, cx: &mut Context<Self>) {
         self.set_source(Source::Pictures, cx)
+    }
+    fn on_set_sort(&mut self, a: &browse::SetSort, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_sort(browse::Sort::ALL[a.0.min(4)], cx)
+    }
+    fn on_set_filter(&mut self, a: &browse::SetFilter, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_filter(a.0.clone(), cx)
     }
     fn on_close(&mut self, _: &Close, window: &mut Window, _: &mut Context<Self>) {
         settings::save(&self.settings());
