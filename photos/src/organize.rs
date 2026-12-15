@@ -101,6 +101,9 @@ pub enum Sheet {
     Keywords { ids: Vec<String>, input: Entity<TextInput>, _sub: Subscription },
     /// Every shortcut, by group (from the command table).
     Shortcuts,
+    /// Name a new preset (None) or rename one.
+    PresetName { preset: Option<i64>, input: Entity<TextInput>, _sub: Subscription },
+    PresetApplyLinked { preset: i64, count: usize },
 }
 
 #[derive(Default)]
@@ -562,6 +565,11 @@ impl Photos {
         self.org.focus_next = Some(self.focus.clone());
         match sheet {
             Sheet::Shortcuts => {}
+            Sheet::PresetName { preset, input, .. } => {
+                let name = input.read(cx).text().trim().to_string();
+                self.finish_preset_name(preset, name, cx);
+            }
+            Sheet::PresetApplyLinked { preset, .. } => self.finish_apply_linked(preset, cx),
             Sheet::NewAlbum { input, ids, .. } => {
                 let name = input.read(cx).text().trim().to_string();
                 if name.is_empty() {
@@ -811,6 +819,30 @@ impl Photos {
                 false,
             ),
             Sheet::Rename { input, .. } => ("Rename Album".into(), input.clone().into_any_element(), "Rename", false),
+            Sheet::PresetName { preset, input, .. } => (
+                if preset.is_some() { "Rename Preset".into() } else { "Save as Preset".into() },
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(input.clone())
+                    .when(preset.is_none(), |d| {
+                        d.child(div().text_size(px(12.)).text_color(rgb(pal().text_dim)).child("All of this photo's adjustments and its film look; crop and rotation stay with the photo."))
+                    })
+                    .into_any_element(),
+                if preset.is_some() { "Rename" } else { "Save" },
+                false,
+            ),
+            Sheet::PresetApplyLinked { count, .. } => (
+                format!("Update {count} {}?", if *count == 1 { "Photo" } else { "Photos" }),
+                div()
+                    .text_size(px(13.))
+                    .text_color(rgb(pal().text_dim))
+                    .child("These photos still have this preset's look unchanged. They get the preset as it is now.")
+                    .into_any_element(),
+                "Update",
+                false,
+            ),
             Sheet::ConfirmDelete { album } => {
                 let a = self.album(*album);
                 let name = a.map(|a| a.name.clone()).unwrap_or_default();

@@ -616,10 +616,104 @@ pub fn lut_png(name: &str) -> Result<Vec<u8>> {
     get_bytes(&format!("/api/luts/{enc}"), 32 << 20)
 }
 
-/// The looks there are: (name, label).
+/// The looks there are (Hald CLUT names, folder/name.png).
 pub fn luts() -> Result<Vec<String>> {
     let v = get_json("/api/luts")?;
     Ok(v["items"].as_array().into_iter().flatten().filter_map(|i| i["name"].as_str().map(str::to_string)).collect())
+}
+
+fn send(method: &str, path: &str, body: Option<&Value>) -> Result<Value> {
+    let url = format!("{}{path}", base());
+    let a = agent();
+    let r = match (method, body) {
+        ("PATCH", Some(b)) => a.patch(url).header("X-Client-Id", client_id()).send_json(b),
+        ("DELETE", _) => a.delete(url).header("X-Client-Id", client_id()).call(),
+        (_, Some(b)) => a.post(url).header("X-Client-Id", client_id()).send_json(b),
+        _ => a.post(url).header("X-Client-Id", client_id()).send_empty(),
+    }
+    .map_err(|e| ApiError::Offline(e.to_string()))?;
+    let mut r = check(r)?;
+    Ok(r.body_mut().read_json().unwrap_or(Value::Null))
+}
+
+/// LUT collections: (id, name, is the favourites one, members).
+pub struct LookSet {
+    pub id: i64,
+    pub name: String,
+    pub favourites: bool,
+    pub members: Vec<String>,
+}
+
+pub fn look_sets() -> Result<Vec<LookSet>> {
+    let v = get_json("/api/collections")?;
+    Ok(v["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| LookSet {
+            id: c["id"].as_i64().unwrap_or(0),
+            name: c["name"].as_str().unwrap_or_default().to_string(),
+            favourites: c["kind"] == "favorites",
+            members: c["members"].as_array().into_iter().flatten().filter_map(|m| m.as_str().map(str::to_string)).collect(),
+        })
+        .collect())
+}
+
+pub fn set_favourite_look(name: &str, on: bool) -> Result<()> {
+    if on {
+        post_json("/api/favorites", &json!({"lut_name": name})).map(|_| ())
+    } else {
+        let enc: String = name.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+        send("DELETE", &format!("/api/favorites?lut_name={enc}"), None).map(|_| ())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Preset {
+    pub id: i64,
+    pub name: String,
+    pub recipe: Value,
+}
+
+pub fn presets() -> Result<Vec<Preset>> {
+    let v = get_json("/api/presets")?;
+    Ok(v["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| Preset { id: p["id"].as_i64().unwrap_or(0), name: p["name"].as_str().unwrap_or_default().to_string(), recipe: p["recipe"].clone() })
+        .collect())
+}
+
+pub fn create_preset(name: &str, recipe: &Value) -> Result<Preset> {
+    let p = post_json("/api/presets", &json!({"name": name, "recipe": recipe}))?;
+    Ok(Preset { id: p["id"].as_i64().unwrap_or(0), name: name.to_string(), recipe: recipe.clone() })
+}
+
+/// Renames and/or re-records a preset.
+pub fn update_preset(id: i64, name: Option<&str>, recipe: Option<&Value>) -> Result<()> {
+    let mut b = json!({});
+    if let Some(n) = name {
+        b["name"] = json!(n);
+    }
+    if let Some(r) = recipe {
+        b["recipe"] = r.clone();
+    }
+    send("PATCH", &format!("/api/presets/{id}"), Some(&b)).map(|_| ())
+}
+
+pub fn delete_preset(id: i64) -> Result<()> {
+    send("DELETE", &format!("/api/presets/{id}"), None).map(|_| ())
+}
+
+/// How many photos still have exactly this preset's look.
+pub fn preset_linked(id: i64) -> Result<usize> {
+    Ok(get_json(&format!("/api/presets/{id}/photos"))?["count"].as_u64().unwrap_or(0) as usize)
+}
+
+/// Gives every linked photo the preset's current recipe; how many changed.
+pub fn preset_apply_linked(id: i64) -> Result<usize> {
+    Ok(send("POST", &format!("/api/presets/{id}/apply-linked"), None)?["updated"].as_u64().unwrap_or(0) as usize)
 }
 
 /// The server's automatic adjustments for a photo (`light_only`: exposure and brightness).

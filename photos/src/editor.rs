@@ -218,6 +218,7 @@ pub enum Knob {
     Bw(usize),
     /// false = shadows, true = highlights
     SplitHue(bool),
+    LookAmount,
 }
 
 impl Knob {
@@ -225,6 +226,7 @@ impl Knob {
         match self {
             Knob::Field(i) => (FIELDS[i].min, FIELDS[i].max, FIELDS[i].def),
             Knob::SplitHue(_) => (0.0, 360.0, 0.0),
+            Knob::LookAmount => (0.0, 1.0, 1.0),
             _ => (-1.0, 1.0, 0.0),
         }
     }
@@ -235,6 +237,7 @@ impl Knob {
             Knob::Hsl(b, c) => r.hsl.get(b * 3 + c).copied().unwrap_or(0.0),
             Knob::Bw(b) => r.bw_mixer.get(b).copied().unwrap_or(0.0),
             Knob::SplitHue(hi) => hue_of(&if hi { &r.split_highlight_hex } else { &r.split_shadow_hex }),
+            Knob::LookAmount => r.lut.as_ref().map(|l| l.amount).unwrap_or(1.0),
         }
     }
 
@@ -254,6 +257,11 @@ impl Knob {
             Knob::SplitHue(high) => {
                 let hex = if high { &mut r.split_highlight_hex } else { &mut r.split_shadow_hex };
                 *hex = with_hue(hex, v);
+            }
+            Knob::LookAmount => {
+                if let Some(l) = r.lut.as_mut() {
+                    l.amount = (v * 1000.0).round() / 1000.0;
+                }
             }
         }
     }
@@ -333,7 +341,7 @@ fn track_colours(k: Knob) -> Option<Vec<u32>> {
         Knob::Hsl(b, 0) => Some((0..=4).map(|i| hue(centre(b) - 30.0 + i as f32 * 15.0)).collect()),
         Knob::Hsl(b, 1) => Some(vec![0x8e8e93, hue(centre(b))]),
         Knob::Hsl(b, _) => Some(vec![0x000000, hue(centre(b)), 0xffffff]),
-        Knob::Bw(_) => None,
+        Knob::Bw(_) | Knob::LookAmount => None,
     }
 }
 
@@ -374,7 +382,8 @@ pub struct Editor {
     pub recipe: Recipe,
     /// What the photo had when editing began (None: unedited). Revert goes back to it.
     opened: Option<Recipe>,
-    preset: Option<i64>,
+    /// A preset link: the preset and the recipe it gave (the link holds while they match).
+    preset: Option<(i64, Recipe)>,
     /// The last recipe written to the server.
     saved: Option<Recipe>,
     save_gen: u64,
@@ -396,6 +405,16 @@ pub struct Editor {
     luts: HashMap<String, Arc<Lut>>,
     lut_loading: HashSet<String>,
     wheel_at: Option<Instant>,
+    /// A look or preset the pointer is over: previewed, not applied.
+    pub hover: Option<crate::looks::Hover>,
+    pub tab: Tab,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tab {
+    #[default]
+    Adjust,
+    Looks,
 }
 
 impl Editor {
@@ -424,6 +443,8 @@ impl Editor {
             luts: HashMap::new(),
             lut_loading: HashSet::new(),
             wheel_at: None,
+            hover: None,
+            tab: Tab::Adjust,
         }
     }
 
@@ -434,6 +455,26 @@ impl Editor {
             g.neutral(&mut r);
         }
         r
+    }
+
+    pub fn work_image(&self) -> Option<Arc<Image>> {
+        self.work.clone()
+    }
+
+    pub fn add_lut(&mut self, name: String, l: Arc<Lut>) {
+        if self.luts.len() > 6 {
+            self.luts.clear();
+        }
+        self.luts.insert(name, l);
+    }
+
+    pub fn link_preset(&mut self, id: i64, r: Recipe) {
+        self.preset = Some((id, r));
+    }
+
+    /// The preset this photo still looks like exactly.
+    pub fn linked_preset(&self) -> Option<i64> {
+        self.preset.as_ref().filter(|(_, r)| *r == self.effective()).map(|p| p.0)
     }
 
     /// The image to show now and its pixel size.
@@ -516,8 +557,8 @@ impl Photos {
                             let r = Recipe::from_json(&v);
                             e.opened = Some(r.clone());
                             e.saved = Some(r.clone());
+                            e.preset = preset.map(|p| (p, r.clone()));
                             e.recipe = r;
-                            e.preset = preset;
                         }
                         e.base = Some(Arc::new(base));
                         t.render_edit(cx);
@@ -590,6 +631,39 @@ impl Photos {
         }
     }
 
+    pub fn edit_set(&mut self, f: impl FnOnce(&mut Recipe), cx: &mut Context<Self>) {
+        self.edit_apply(f, cx)
+    }
+
+    /// The preview changed but not the recipe (a look hovered): render only.
+    pub fn preview_changed(&mut self, cx: &mut Context<Self>) {
+        self.render_edit(cx);
+        cx.notify();
+    }
+
+    /// What the photo shows: the recipe with a hovered look or preset on it.
+    fn preview_recipe(&self) -> Option<Recipe> {
+        use crate::looks::Hover;
+        let e = self.editor.as_ref()?;
+        let mut r = e.effective();
+        match &e.hover {
+            Some(Hover::Lut(name)) => {
+                let amount = r.lut.as_ref().map(|l| l.amount).unwrap_or(1.0);
+                r.lut = Some(p3k_render::recipe::LutSpec { name: name.clone(), amount });
+            }
+            Some(Hover::Preset(id)) => {
+                if let Some(p) = self.looks.presets.iter().flatten().find(|p| p.id == *id) {
+                    let mut pr = Recipe::from_json(&p.recipe);
+                    pr.rotation = r.rotation;
+                    pr.crop = r.crop;
+                    r = pr;
+                }
+            }
+            None => {}
+        }
+        Some(r)
+    }
+
     /// One discrete change (not a drag step): undo point, render, save soon.
     fn edit_apply(&mut self, f: impl FnOnce(&mut Recipe), cx: &mut Context<Self>) {
         let Some(e) = self.editor.as_mut() else { return };
@@ -648,7 +722,7 @@ impl Photos {
         e.saved = Some(r.clone());
         // a preset link survives only while the photo still has exactly the preset's look
         // (the server drops the link on a save without it: a manual change)
-        let preset = e.preset.filter(|_| e.opened.as_ref() == Some(&r));
+        let preset = e.preset.as_ref().filter(|(_, p)| *p == r).map(|p| p.0);
         let id = e.id.clone();
         let clear = r.is_identity() && r.extra.is_empty();
         cx.spawn(async move |this, cx| {
@@ -697,11 +771,11 @@ impl Photos {
             e.again = true;
             return;
         }
-        let recipe = e.effective();
+        let Some(recipe) = self.preview_recipe() else { return };
         // a look not loaded yet: fetch it, render without it meanwhile
         let lut = match &recipe.lut {
-            Some(spec) => match e.luts.get(&spec.name) {
-                Some(l) => Some(l.clone()),
+            Some(spec) => match self.editor.as_ref().and_then(|e| e.luts.get(&spec.name).cloned()).or_else(|| self.cached_lut(&spec.name)) {
+                Some(l) => Some(l),
                 None => {
                     self.load_lut(spec.name.clone(), cx);
                     None
@@ -762,7 +836,7 @@ impl Photos {
                 let Some(e) = t.editor.as_mut() else { return };
                 match got {
                     Some(l) => {
-                        e.luts.insert(name, Arc::new(l));
+                        e.add_lut(name, Arc::new(l));
                         t.render_edit(cx);
                     }
                     None => t.toast(format!("Couldn't load the look “{name}”"), false, cx),
@@ -970,8 +1044,36 @@ impl Photos {
                     .into_any_element(),
             );
         }
-        for g in Group::ALL {
-            body.push(self.group_el(g, &recipe, dragging, cx));
+        let tab = e.tab;
+        let this = cx.entity().downgrade();
+        body.push(
+            div()
+                .flex()
+                .justify_center()
+                .child(lumen_ui::controls::segmented_text(
+                    "e-tabs",
+                    &["Adjust", "Looks"],
+                    (PANEL_W - 40.0) / 2.0,
+                    if tab == Tab::Looks { 1 } else { 0 },
+                    move |i, _, cx| {
+                        let _ = this.update(cx, |t, cx| {
+                            if let Some(e) = t.editor.as_mut() {
+                                e.tab = if i == 1 { Tab::Looks } else { Tab::Adjust };
+                                e.hover = None;
+                            }
+                            cx.notify();
+                        });
+                    },
+                    window,
+                ))
+                .into_any_element(),
+        );
+        if tab == Tab::Looks {
+            body.extend(self.looks_el(window, cx));
+        } else {
+            for g in Group::ALL {
+                body.push(self.group_el(g, &recipe, dragging, cx));
+            }
         }
         // while a slider is held, follow the pointer anywhere in the window
         if dragging.is_some() {
@@ -997,7 +1099,6 @@ impl Photos {
                 .into_any_element(),
             );
         }
-        let _ = window;
         div()
             .id("e-inspector")
             .absolute()
@@ -1169,6 +1270,15 @@ impl Photos {
                     }))
             }))
             .into_any_element()
+    }
+
+    /// The film look's strength (in Looks).
+    pub fn look_amount_slider(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(e) = self.editor.as_ref() else { return div().into_any_element() };
+        let r = e.recipe.clone();
+        let dragging = e.drag.as_ref().map(|d| d.knob);
+        let n = (Knob::LookAmount.get(&r) * 100.0).round() as i32;
+        self.slider_row_text(Knob::LookAmount, "Amount", n.to_string(), &r, dragging, None, cx)
     }
 
     fn field_row(&self, i: usize, r: &Recipe, dragging: Option<Knob>, cx: &mut Context<Self>) -> AnyElement {

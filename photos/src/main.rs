@@ -7,6 +7,7 @@ mod commands;
 mod editor;
 mod layout;
 mod library;
+mod looks;
 mod organize;
 mod settings;
 mod share;
@@ -34,7 +35,8 @@ actions!(
         SheetCancel, RotateLeft, RotateRight, CopyAdjustments, PasteAdjustments, Cull, ToggleStrip, ToggleUnrated,
         ExportPhotos, CopyPhotos, SetWallpaper, OpenDefault, PublishAlbum, CopyGalleryLink, OpenGallery, SyncGallery,
         GalleryQr, Unpublish, Search, Keywords, ToggleRatings, ToggleSidebar, ShowShortcuts, GoBack, GoForward,
-        ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, EditInWeb
+        ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, EditInWeb,
+        PresetApply, PresetUpdate, PresetApplyLinked, PresetRename, PresetDelete
     ]
 );
 
@@ -123,6 +125,7 @@ pub struct Photos {
     pub editor: Option<editor::Editor>,
     /// Inspector groups folded away.
     pub edit_folded: HashSet<String>,
+    pub looks: looks::Looks,
     pub org: organize::Organize,
     pub share: share::Share,
     pub find: find::Find,
@@ -182,6 +185,7 @@ impl Photos {
             previews: Default::default(),
             editor: None,
             edit_folded: HashSet::new(),
+            looks: Default::default(),
             org: Default::default(),
             share: Default::default(),
             find: Default::default(),
@@ -1072,6 +1076,21 @@ impl Photos {
             self.open_selected(cx);
         }
         self.start_edit(cx)
+    }
+    fn on_preset_apply(&mut self, _: &PresetApply, _: &mut Window, cx: &mut Context<Self>) {
+        self.on_preset_action(0, cx)
+    }
+    fn on_preset_update(&mut self, _: &PresetUpdate, _: &mut Window, cx: &mut Context<Self>) {
+        self.on_preset_action(1, cx)
+    }
+    fn on_preset_apply_linked(&mut self, _: &PresetApplyLinked, _: &mut Window, cx: &mut Context<Self>) {
+        self.on_preset_action(2, cx)
+    }
+    fn on_preset_rename(&mut self, _: &PresetRename, _: &mut Window, cx: &mut Context<Self>) {
+        self.on_preset_action(3, cx)
+    }
+    fn on_preset_delete(&mut self, _: &PresetDelete, _: &mut Window, cx: &mut Context<Self>) {
+        self.on_preset_action(4, cx)
     }
     fn on_compare_edit(&mut self, _: &CompareEdit, _: &mut Window, cx: &mut Context<Self>) {
         if self.editing() {
