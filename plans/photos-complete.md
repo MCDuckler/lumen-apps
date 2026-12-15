@@ -190,18 +190,18 @@ library, see plans/photos.md §4) + a CHECKLIST.md hardware entry.
 - [ ] U8 Navigation history (back/forward) + route restore on launch.
 
 ### E — Native editor (the biggest gap)
-- [ ] **E0 Renderer decision spike (½ day)**: (a) server `preview_edit` at 1200 px round-trip
+- [x] **E0 Renderer decision spike (½ day)**: (a) server `preview_edit` at 1200 px round-trip
       while dragging on this box; (b) Rust CPU port of shader.js on rayon at 1600 px
       (target < 16 ms for the common stages, halation/bloom/grain on a ½-res pass). Pick (b)
       if (a) > 80 ms. GPU (wgpu) only if (b) misses: GPUI can't take custom shaders, so wgpu
       means render-to-texture + copy into a RenderImage per frame.
       Parity test: the same recipe through server and local renderer on 20 library photos,
       ΔE < 2 average, saved as `photos/tests/render_parity.rs` with fixtures.
-- [ ] E1 **Edit mode** (Enter `E` in viewer/grid): photo left, inspector right (solid pane, not
+- [x] E1 **Edit mode** (done 12-15; filmstrip still open) (Enter `E` in viewer/grid): photo left, inspector right (solid pane, not
       glass: it's a working surface). Top: Auto ▾ (Auto / Light only), Before/After (hold `\`
       or split slider), Reset, Undo/Redo, Done. Bottom: filmstrip to move between photos
       without leaving Edit.
-- [ ] E2 Inspector, **grouped and collapsible, not one scroll**: Light (exposure, brightness,
+- [x] E2 Inspector (done 12-15 incl. curve + Film Extras; typed values still open), **grouped and collapsible, not one scroll**: Light (exposure, brightness,
       contrast, highlights, shadows, whites, blacks), Colour (temp, tint, vibrance,
       saturation), Colour Mix (8 hue swatches → H/S/L for the chosen one, not 24 sliders),
       Curve (draggable 5-point curve on the histogram), Black & White (amount + 8-band mixer,
@@ -210,12 +210,12 @@ library, see plans/photos.md §4) + a CHECKLIST.md hardware entry.
       with thumbnails + amount, film border picker, date stamp toggle + text). Each group
       header has an on/off toggle (bypass) and a reset; collapsed groups show "edited" dots.
       Sliders: double-click resets, Alt+drag = fine, scroll = step, value typed in place.
-- [ ] E3 Looks: LUTs (`/luts`, thumbnails rendered with the current photo via the local
+- [x] E3 Looks (done 12-15; search still open): LUTs (`/luts`, thumbnails rendered with the current photo via the local
       renderer, favourites = `/collections`, search, amount slider) and presets (thumbnail of
       the look on this photo instead of shape/colour icons; save current, rename, delete,
       "Update preset from this photo", linked photos count + "Apply to all linked" =
       `apply-linked`). Hover a look = live preview on the photo.
-- [ ] E4 Crop & rotate mode (`C`): handles, rule-of-thirds overlay, aspect presets (free,
+- [x] E4 Crop & rotate mode (done 12-15; flip + custom ratio open) (`C`): handles, rule-of-thirds overlay, aspect presets (free,
       original, 1:1, 4:5, 3:2, 16:9, custom), 90° rotate/flip, drawn natively, no round trip.
       Straighten needs a recipe field (`straighten` degrees) on server + shaders: server
       change, ships with E4.
@@ -228,7 +228,7 @@ library, see plans/photos.md §4) + a CHECKLIST.md hardware entry.
       (`denoise/preview`), strength, then a job in the jobs centre; result appears as the
       `-NR` clone stacked with its original ("Open Denoised", "Delete Denoised").
       Batch denoise from a selection.
-- [ ] E8 Save model: autosave on idle (500 ms) via PUT; `edit` SSE reloads if another client
+- [x] E8 Save model (done 12-15): autosave on idle (500 ms) via PUT; `edit` SSE reloads if another client
       changed the same photo; Revert to Original = DELETE with undo.
 
 ### C — Culling & organising, finished
@@ -244,7 +244,7 @@ library, see plans/photos.md §4) + a CHECKLIST.md hardware entry.
       header with cover, title, date range, [Slideshow] [Share ▾] [Gallery ▾] buttons.
 - [ ] C7 Smart albums (server table `smart_albums`: filter JSON; endpoints CRUD + used by
       `/photos?smart=id`): editor sheet with rule rows (Photos' "match all/any").
-- [ ] C8 **Adjust Date & Time** (server: `capture_dt_override` + `time_shift` op, written to
+- [x] C8 **Adjust Date & Time** (done 12-15; 594 a7 III photos 2027-12-05/06 → 2026, camera dates kept; XMP write open) (server: `capture_dt_override` + `time_shift` op, written to
       XMP `photoshop:DateCreated`; recompute sections): sheet for a selection — set exact or
       shift by offset, preview of first/last; "Fix camera clock" = shift a whole import batch.
       The a7 III's year-ahead clock is the motivating case.
