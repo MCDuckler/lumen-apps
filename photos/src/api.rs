@@ -616,6 +616,15 @@ pub fn lut_png(name: &str) -> Result<Vec<u8>> {
     get_bytes(&format!("/api/luts/{enc}"), 32 << 20)
 }
 
+/// Adjust Date & Time: move capture dates by `seconds`, or (None) put the camera's back.
+pub fn shift_dates(ids: &[String], seconds: Option<i64>) -> Result<()> {
+    let body = match seconds {
+        Some(s) => serde_json::json!({ "photo_ids": ids, "shift_seconds": s }),
+        None => serde_json::json!({ "photo_ids": ids, "revert": true }),
+    };
+    send("POST", "/api/photos/dates", Some(&body)).map(|_| ())
+}
+
 /// The overlay assets of a kind ("leaks" or "borders"): PNG names.
 pub fn overlay_names(kind: &str) -> Result<Vec<String>> {
     let v = get_json(&format!("/api/overlays/{kind}"))?;

@@ -551,6 +551,7 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_edit))
             .on_action(cx.listener(Self::on_compare_edit))
             .on_action(cx.listener(Self::on_crop_mode))
+            .on_action(cx.listener(Self::on_adjust_dates))
             .on_action(cx.listener(Self::on_preset_apply))
             .on_action(cx.listener(Self::on_preset_update))
             .on_action(cx.listener(Self::on_preset_apply_linked))

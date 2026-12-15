@@ -24,6 +24,9 @@ pub struct Item {
     /// "YYYY:MM:DD HH:MM:SS", local time.
     #[serde(default)]
     pub capture_dt: Option<String>,
+    /// The camera's date, when the date was adjusted (Adjust Date & Time).
+    #[serde(default)]
+    pub capture_dt_camera: Option<String>,
     #[serde(default)]
     pub camera: Option<String>,
     #[serde(default)]

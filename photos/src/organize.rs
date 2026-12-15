@@ -41,6 +41,8 @@ pub enum Op {
     Keyword { ids: Vec<String>, keyword: String, add: bool },
     /// Each photo's caption (None = none).
     Caption(Vec<(String, Option<String>)>),
+    /// Capture dates moved by this many seconds.
+    ShiftDates(Vec<String>, i64),
 }
 
 /// Recipe fields that belong to one photo (its framing and output): never copied.
@@ -56,6 +58,7 @@ impl Op {
             Op::Restore(_) => "Delete",
             Op::AlbumAdd(..) => "Remove from Album",
             Op::AlbumRemove(..) => "Add to Album",
+            Op::ShiftDates(..) => "Adjust Date",
             Op::Rotate(..) => "Rotate",
             Op::Recipes { undoing: true, .. } => "Paste Adjustments",
             Op::Recipes { .. } => "Undo Paste",
@@ -104,6 +107,8 @@ pub enum Sheet {
     /// Name a new preset (None) or rename one.
     PresetName { preset: Option<i64>, input: Entity<TextInput>, _sub: Subscription },
     PresetApplyLinked { preset: i64, count: usize },
+    /// Adjust Date & Time: `first`/`last` = the earliest and latest capture dates.
+    AdjustDates { ids: Vec<String>, first: chrono::NaiveDateTime, last: chrono::NaiveDateTime, adjusted: Vec<String>, input: Entity<TextInput>, _sub: Subscription },
 }
 
 #[derive(Default)]
@@ -273,6 +278,7 @@ impl Photos {
             Op::AlbumAdd(a, ids) => Op::AlbumRemove(*a, ids.clone()),
             Op::AlbumRemove(a, ids) => Op::AlbumAdd(*a, ids.clone()),
             Op::Rotate(ids, d) => Op::Rotate(ids.clone(), -d),
+            Op::ShiftDates(ids, s) => Op::ShiftDates(ids.clone(), -s),
             Op::Recipes { olds, paste, fields, undoing } => Op::Recipes { olds: olds.clone(), paste: paste.clone(), fields: fields.clone(), undoing: !undoing },
             Op::Keyword { ids, keyword, add } => Op::Keyword { ids: ids.clone(), keyword: keyword.clone(), add: !add },
             Op::Caption(p) => Op::Caption(p.iter().filter_map(|(id, _)| Some((id.clone(), self.lib.get(id)?.caption.clone()))).collect()),
@@ -308,6 +314,19 @@ impl Photos {
                 })
             }),
             Op::Caption(p) => p.iter().for_each(|(id, c)| lib.edit(id, |it| it.caption = c.clone())),
+            Op::ShiftDates(ids, s) => ids.iter().for_each(|id| {
+                lib.edit(id, |it| {
+                    if let Some(new) = it.capture_dt.as_deref().and_then(|d| crate::dates::shifted(d, *s)) {
+                        if it.capture_dt_camera.is_none() {
+                            it.capture_dt_camera = it.capture_dt.clone();
+                        }
+                        if it.capture_dt_camera.as_deref() == Some(new.as_str()) {
+                            it.capture_dt_camera = None;
+                        }
+                        it.capture_dt = Some(new);
+                    }
+                })
+            }),
         }
         self.view_dirty = true;
         self.cache_dirty = true;
@@ -336,6 +355,7 @@ impl Photos {
                     groups.into_iter().try_for_each(|(c, ids)| api::set_meta(&ids, Some(c.as_deref().unwrap_or("")), &[], &[]))
                 }
                 Op::AlbumRemove(a, ids) => api::album_remove(a, &ids),
+                Op::ShiftDates(ids, s) => api::shift_dates(&ids, Some(s)),
                 Op::Rotate(ids, d) => ids.iter().try_for_each(|id| {
                     let (mut r, preset) = api::get_edit(id)?.unwrap_or((serde_json::json!({}), None));
                     let cur = r["rotation"].as_i64().unwrap_or(0) as i32;
@@ -570,6 +590,10 @@ impl Photos {
                 self.finish_preset_name(preset, name, cx);
             }
             Sheet::PresetApplyLinked { preset, .. } => self.finish_apply_linked(preset, cx),
+            Sheet::AdjustDates { ids, first, input, .. } => {
+                let text = input.read(cx).text().to_string();
+                self.finish_adjust_dates(ids, first, &text, cx);
+            }
             Sheet::NewAlbum { input, ids, .. } => {
                 let name = input.read(cx).text().trim().to_string();
                 if name.is_empty() {
@@ -833,6 +857,7 @@ impl Photos {
                 if preset.is_some() { "Rename" } else { "Save" },
                 false,
             ),
+            Sheet::AdjustDates { ids, first, last, adjusted, input, .. } => self.adjust_dates_body(ids, *first, *last, adjusted, input, cx),
             Sheet::PresetApplyLinked { count, .. } => (
                 format!("Update {count} {}?", if *count == 1 { "Photo" } else { "Photos" }),
                 div()

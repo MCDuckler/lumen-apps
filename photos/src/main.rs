@@ -5,6 +5,7 @@
 mod api;
 mod commands;
 mod crop;
+mod dates;
 mod editor;
 mod layout;
 mod library;
@@ -36,7 +37,7 @@ actions!(
         SheetCancel, RotateLeft, RotateRight, CopyAdjustments, PasteAdjustments, Cull, ToggleStrip, ToggleUnrated,
         ExportPhotos, CopyPhotos, SetWallpaper, OpenDefault, PublishAlbum, CopyGalleryLink, OpenGallery, SyncGallery,
         GalleryQr, Unpublish, Search, Keywords, ToggleRatings, ToggleSidebar, ShowShortcuts, GoBack, GoForward,
-        ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, EditInWeb, CropMode,
+        ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, EditInWeb, CropMode, AdjustDates,
         PresetApply, PresetUpdate, PresetApplyLinked, PresetRename, PresetDelete
     ]
 );
@@ -1096,6 +1097,9 @@ impl Photos {
     }
     fn on_preset_delete(&mut self, _: &PresetDelete, _: &mut Window, cx: &mut Context<Self>) {
         self.on_preset_action(4, cx)
+    }
+    fn on_adjust_dates(&mut self, _: &AdjustDates, _: &mut Window, cx: &mut Context<Self>) {
+        self.start_adjust_dates(cx)
     }
     fn on_crop_mode(&mut self, _: &CropMode, _: &mut Window, cx: &mut Context<Self>) {
         if !self.editing() {
