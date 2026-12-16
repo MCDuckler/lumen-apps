@@ -1146,6 +1146,26 @@ pub const PAPER_NAMES: &[(&str, &str)] = &[
     ("ilford_multigrade_fb", "Multigrade FB (B&W)"),
 ];
 
+/// The catalogue for clients that don't link this crate (the iOS app, via the server's
+/// `/api/film/catalog`): stocks in editor order with kind, default paper and grain, papers.
+pub fn catalog_json() -> serde_json::Value {
+    let stocks: Vec<serde_json::Value> = STOCK_NAMES
+        .iter()
+        .map(|(id, label)| {
+            let mono = film(id).map(|f| f.monochrome).unwrap_or(false);
+            let kind = if mono { "bw" } else if id.contains("vision3") { "cine" } else { "colour" };
+            let (g, gs) = stock_grain(id);
+            serde_json::json!({"id": id, "label": label, "kind": kind, "paper": default_paper(id),
+                               "grain_strength": g, "grain_size": gs})
+        })
+        .collect();
+    let papers: Vec<serde_json::Value> = PAPER_NAMES
+        .iter()
+        .map(|(id, label)| serde_json::json!({"id": id, "label": label, "bw": id.contains("multigrade")}))
+        .collect();
+    serde_json::json!({"stocks": stocks, "papers": papers})
+}
+
 /// A stock's or paper's display name.
 pub fn label(name: &str) -> &str {
     STOCK_NAMES.iter().chain(PAPER_NAMES).find(|(n, _)| *n == name).map(|(_, l)| *l).unwrap_or(name)

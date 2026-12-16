@@ -13,6 +13,8 @@
 //! long side is FRAME_LONG px. `p3k-film --meter W H` reads only the pixels and prints the
 //! frame's auto exposure (EV) as text.
 //!
+//! `p3k-film --catalog` prints the stocks and papers as JSON.
+//!
 //! `p3k-film --print W H` stops after the film stage: the print as sRGB-encoded RGB at the
 //! input's size, before the rest of the recipe (tone, colour, geometry). A client that runs
 //! those sliders itself (the iOS editor's Metal preview) edits on top of it live.
@@ -28,6 +30,10 @@ fn fail(code: i32, msg: &str) -> ! {
 
 fn main() {
     let mut args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == "--catalog") {
+        println!("{}", p3k_render::film::catalog_json());
+        return;
+    }
     let meter = args.get(1).is_some_and(|a| a == "--meter");
     if meter {
         args.remove(1);
