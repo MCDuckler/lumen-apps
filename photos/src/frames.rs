@@ -253,6 +253,8 @@ pub fn edge_brand(stock: Option<&str>) -> String {
     let l = p3k_render::film::label(s).to_uppercase();
     if s.starts_with("fujifilm_") {
         format!("FUJIFILM {}", l.trim_start_matches("FUJI ").trim())
+    } else if s.starts_with("ilford_") {
+        format!("ILFORD {}", l.replace(" 400", ""))
     } else if s.starts_with("kodak_") {
         format!("KODAK {}", l.replace('+', " +"))
     } else {

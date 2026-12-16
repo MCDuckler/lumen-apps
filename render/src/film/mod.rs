@@ -42,6 +42,8 @@ struct FilmJson {
     halation: spatial::Halation,
     density_curves_layers: Vec<[[f64; 3]; 3]>,
     grain: grain::GrainJson,
+    #[serde(default)]
+    monochrome: bool,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -126,6 +128,8 @@ pub struct Film {
     pub halation: spatial::Halation,
     curves_layers: Vec<[[f64; 3]; 3]>,
     pub grain: grain::GrainJson,
+    /// black-and-white: three identical layers, monochrome grain
+    pub monochrome: bool,
 }
 
 /// A print paper.
@@ -230,6 +234,7 @@ pub fn film(stock: &str) -> Option<Arc<Film>> {
         halation: j.halation,
         curves_layers: j.density_curves_layers,
         grain: j.grain,
+        monochrome: j.monochrome,
     });
     cache.lock().unwrap().push(f.clone());
     Some(f)
@@ -412,7 +417,9 @@ pub struct Negative {
 impl grain::Grain {
     /// The grain of a stock at a pixel size (µm on the film); `size` scales the crystals.
     pub fn for_film(f: &Film, px_um: f64, size: f64) -> grain::Grain {
-        grain::Grain::new(&f.curves_norm, &f.curves_layers, &f.grain, px_um, size)
+        let mut g = grain::Grain::new(&f.curves_norm, &f.curves_layers, &f.grain, px_um, size);
+        g.mono = f.monochrome;
+        g
     }
 }
 
@@ -853,7 +860,9 @@ impl FilmPipeline {
             let mut density = density;
             if s.grain > 0.0 {
                 let f = &neg.film;
-                grain::Grain::new(&f.curves_norm, &f.curves_layers, &f.grain, px_um, s.grain_size).apply(&mut density, w, h, s.grain, s.grain_seed);
+                let mut g = grain::Grain::new(&f.curves_norm, &f.curves_layers, &f.grain, px_um, s.grain_size);
+                g.mono = f.monochrome;
+                g.apply(&mut density, w, h, s.grain, s.grain_seed);
             }
             lap("grain");
             self.density = Some((k_dens, density));
@@ -1085,6 +1094,8 @@ pub const STOCK_NAMES: &[(&str, &str)] = &[
     ("fujifilm_c200", "Fuji C200"),
     ("fujifilm_pro_400h", "Fuji Pro 400H"),
     ("fujifilm_xtra_400", "Fuji Xtra 400"),
+    ("ilford_hp5_plus", "HP5 Plus 400"),
+    ("kodak_tri_x_400", "Tri-X 400"),
     ("kodak_vision3_50d", "Vision3 50D"),
     ("kodak_vision3_250d", "Vision3 250D"),
     ("kodak_vision3_200t", "Vision3 200T"),
@@ -1109,6 +1120,8 @@ pub fn stock_grain(stock: &str) -> (f64, f64) {
         "kodak_portra_800" => (1.15, 1.18),
         "kodak_portra_800_push1" => (1.22, 1.24),
         "kodak_portra_800_push2" => (1.3, 1.3),
+        "ilford_hp5_plus" => (1.15, 1.12),
+        "kodak_tri_x_400" => (1.2, 1.08),
         _ => (1.0, 1.0),
     }
 }
@@ -1123,6 +1136,7 @@ pub const PAPER_NAMES: &[(&str, &str)] = &[
     ("fujifilm_crystal_archive_typeii", "Crystal Archive II"),
     ("kodak_2383", "Kodak 2383 (cinema)"),
     ("kodak_2393", "Kodak 2393 (cinema)"),
+    ("ilford_multigrade_fb", "Multigrade FB (B&W)"),
 ];
 
 /// A stock's or paper's display name.

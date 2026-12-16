@@ -100,6 +100,8 @@ pub struct Grain {
     dmin: [f64; 3],
     blur: f64,
     blur_dye: f64,
+    /// a silver (black-and-white) emulsion: one grain pattern for all three layers
+    pub mono: bool,
 }
 
 impl Grain {
@@ -131,6 +133,7 @@ impl Grain {
             }
         }
         Grain {
+            mono: false,
             curves: [0, 1, 2].map(|ch| curves_norm.iter().map(|c| c[ch]).collect()),
             layers: [0, 1, 2].map(|ch| [0, 1, 2].map(|sl| layers.iter().map(|r| r[sl][ch]).collect())),
             n,
@@ -150,7 +153,7 @@ impl Grain {
             return;
         }
         let mut out: [Plane; 3] = [vec![0f32; w * h], vec![0f32; w * h], vec![0f32; w * h]];
-        for ch in 0..3 {
+        for ch in 0..if self.mono { 1 } else { 3 } {
             let xs = &self.curves[ch];
             // the sub-layer densities at each pixel (one search on the shared axis)
             let mut sub: [Plane; 3] = [vec![0f32; w * h], vec![0f32; w * h], vec![0f32; w * h]];
@@ -191,6 +194,11 @@ impl Grain {
             if self.blur > 0.0 {
                 out[ch] = gaussian(&out[ch], w, h, self.blur);
             }
+        }
+        if self.mono {
+            // identical layers: the one pattern, as each layer's own density
+            out[1] = out[0].clone();
+            out[2] = out[0].clone();
         }
         let a = amount as f32;
         density.par_iter_mut().enumerate().for_each(|(i, d)| {

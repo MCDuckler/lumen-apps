@@ -9,6 +9,7 @@ pub static FILMS: &[(&str, &[u8], &[u8])] = &[
     ("fujifilm_c200", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/fujifilm_c200.film.json")), include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/fujifilm_c200.tc.f32"))),
     ("fujifilm_pro_400h", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/fujifilm_pro_400h.film.json")), include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/fujifilm_pro_400h.tc.f32"))),
     ("fujifilm_xtra_400", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/fujifilm_xtra_400.film.json")), include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/fujifilm_xtra_400.tc.f32"))),
+    ("ilford_hp5_plus", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/ilford_hp5_plus.film.json")), include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/ilford_hp5_plus.tc.f32"))),
     ("kodak_ektar_100", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/kodak_ektar_100.film.json")), include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/kodak_ektar_100.tc.f32"))),
     ("kodak_gold_200", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/kodak_gold_200.film.json")), include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/kodak_gold_200.tc.f32"))),
     ("kodak_portra_160", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/kodak_portra_160.film.json")), include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/kodak_portra_160.tc.f32"))),
@@ -22,10 +23,12 @@ pub static FILMS: &[(&str, &[u8], &[u8])] = &[
     ("kodak_vision3_250d", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/kodak_vision3_250d.film.json")), include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/kodak_vision3_250d.tc.f32"))),
     ("kodak_vision3_500t", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/kodak_vision3_500t.film.json")), include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/kodak_vision3_500t.tc.f32"))),
     ("kodak_vision3_50d", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/kodak_vision3_50d.film.json")), include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/kodak_vision3_50d.tc.f32"))),
+    ("kodak_tri_x_400", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/kodak_tri_x_400.film.json")), include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/kodak_tri_x_400.tc.f32"))),
 ];
 
 /// (stock id, paper json)
 pub static PAPERS: &[(&str, &[u8])] = &[
+    ("ilford_multigrade_fb", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/ilford_multigrade_fb.paper.json"))),
     ("fujifilm_crystal_archive_typeii", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/fujifilm_crystal_archive_typeii.paper.json"))),
     ("kodak_2383", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/kodak_2383.paper.json"))),
     ("kodak_2393", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/film/kodak_2393.paper.json"))),
