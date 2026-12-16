@@ -18,6 +18,7 @@ use lumen_ui::{
 };
 use serde_json::Value;
 use std::cell::RefCell;
+use std::sync::Arc;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -156,8 +157,10 @@ impl Photos {
 
     pub fn load_albums(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            if let Ok(a) = cx.background_executor().spawn(async { api::albums() }).await {
-                let _ = this.update(cx, |t, cx| {
+            let res = cx.background_executor().spawn(async { api::albums() }).await;
+            let _ = this.update(cx, |t, cx| match res {
+                Err(e) => t.load_failed("the albums", e, |t, cx| t.load_albums(cx), cx),
+                Ok(a) => {
                     t.org.albums = a;
                     if let Scope::Album(id) = t.scope {
                         if t.album(id).is_none() {
@@ -165,8 +168,8 @@ impl Photos {
                         }
                     }
                     cx.notify();
-                });
-            }
+                }
+            });
         })
         .detach();
     }
@@ -179,10 +182,16 @@ impl Photos {
             let res = cx.background_executor().spawn(async move { api::album_members(id) }).await;
             let _ = this.update(cx, |t, cx| {
                 t.org.members_pending.remove(&id);
-                if let Ok(m) = res {
-                    t.org.members.insert(id, m);
-                    t.view_dirty = true;
-                    cx.notify();
+                match res {
+                    Ok(m) => {
+                        t.org.members.insert(id, m);
+                        t.view_dirty = true;
+                        cx.notify();
+                    }
+                    Err(e) => {
+                        let again: crate::Retry = std::rc::Rc::new(move |t: &mut Photos, cx: &mut Context<Photos>| t.load_members(id, cx));
+                        t.failed(format!("Couldn't load the album: {e}"), Some(again), cx);
+                    }
                 }
             });
         })
@@ -191,13 +200,15 @@ impl Photos {
 
     pub fn load_duplicates(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            if let Ok(g) = cx.background_executor().spawn(async { api::duplicates() }).await {
-                let _ = this.update(cx, |t, cx| {
+            let res = cx.background_executor().spawn(async { api::duplicates() }).await;
+            let _ = this.update(cx, |t, cx| match res {
+                Ok(g) => {
                     t.org.dups = Some(g);
                     t.view_dirty = true;
                     cx.notify();
-                });
-            }
+                }
+                Err(e) => t.load_failed("the duplicates", e, |t, cx| t.load_duplicates(cx), cx),
+            });
         })
         .detach();
     }
@@ -341,21 +352,21 @@ impl Photos {
         self.cache_dirty = true;
         cx.notify();
         self.server(
-            move || match op {
+            move || match &op {
                 Op::Rating(p) => group_by(&p).into_iter().try_for_each(|(v, ids)| api::set_rating(&ids, v)),
                 Op::Favorite(p) => group_by(&p).into_iter().try_for_each(|(v, ids)| api::set_flags(&ids, Some(v), None)),
                 Op::Hidden(p) => group_by(&p).into_iter().try_for_each(|(v, ids)| api::set_flags(&ids, None, Some(v))),
                 Op::Trash(ids) => api::trash(&ids, true).map(|_| ()),
                 Op::Restore(ids) => api::restore(&ids).map(|_| ()),
-                Op::AlbumAdd(a, ids) => api::album_add(a, &ids),
+                Op::AlbumAdd(a, ids) => api::album_add(*a, ids),
                 Op::Keyword { ids, keyword, add } => {
-                    let k = vec![keyword];
-                    if add { api::set_meta(&ids, None, &k, &[]) } else { api::set_meta(&ids, None, &[], &k) }
+                    let k = vec![keyword.clone()];
+                    if *add { api::set_meta(&ids, None, &k, &[]) } else { api::set_meta(&ids, None, &[], &k) }
                 }
                 Op::Caption(p) => {
                     // One request per distinct caption.
                     let mut groups: Vec<(Option<String>, Vec<String>)> = Vec::new();
-                    for (id, c) in p {
+                    for (id, c) in p.iter().cloned() {
                         match groups.iter_mut().find(|(k, _)| *k == c) {
                             Some((_, ids)) => ids.push(id),
                             None => groups.push((c, vec![id])),
@@ -363,12 +374,12 @@ impl Photos {
                     }
                     groups.into_iter().try_for_each(|(c, ids)| api::set_meta(&ids, Some(c.as_deref().unwrap_or("")), &[], &[]))
                 }
-                Op::AlbumRemove(a, ids) => api::album_remove(a, &ids),
-                Op::ShiftDates(ids, s) => api::shift_dates(&ids, Some(s)),
+                Op::AlbumRemove(a, ids) => api::album_remove(*a, ids),
+                Op::ShiftDates(ids, s) => api::shift_dates(ids, Some(*s)),
                 Op::Rotate(ids, d) => ids.iter().try_for_each(|id| {
                     let (mut r, preset) = api::get_edit(id)?.unwrap_or((serde_json::json!({}), None));
                     let cur = r["rotation"].as_i64().unwrap_or(0) as i32;
-                    r["rotation"] = ((cur + d).rem_euclid(360)).into();
+                    r["rotation"] = ((cur + *d).rem_euclid(360)).into();
                     api::put_edit(id, &r, preset)
                 }),
                 Op::RecipeSwap { set, .. } => set.iter().try_for_each(|(id, r)| match r {
@@ -376,14 +387,14 @@ impl Photos {
                     None => api::clear_edit(id),
                 }),
                 Op::Recipes { olds, paste, fields, undoing } => {
-                    if undoing {
+                    if *undoing {
                         olds.iter().try_for_each(|(id, old)| match old {
                             Some((r, p)) => api::put_edit(id, r, *p),
                             None => api::clear_edit(id),
                         })
                     } else {
                         let ids: Vec<String> = olds.iter().map(|(id, _)| id.clone()).collect();
-                        api::merge_edit(&ids, &paste, &fields)
+                        api::merge_edit(&ids, paste, fields)
                     }
                 }
             },
@@ -393,16 +404,27 @@ impl Photos {
     }
 
     /// Runs a server call off the UI thread; a failure shows in the status bar.
-    pub fn server(&mut self, f: impl FnOnce() -> Result<(), api::ApiError> + Send + 'static, cx: &mut Context<Self>) {
+    /// A failure offers to run it again.
+    pub fn server(&mut self, f: impl Fn() -> Result<(), api::ApiError> + Send + Sync + 'static, cx: &mut Context<Self>) {
+        self.server_call(Arc::new(f), cx)
+    }
+
+    fn server_call(&mut self, f: Arc<dyn Fn() -> Result<(), api::ApiError> + Send + Sync>, cx: &mut Context<Self>) {
+        let g = f.clone();
         cx.spawn(async move |this, cx| {
-            if let Err(e) = cx.background_executor().spawn(async move { f() }).await {
+            if let Err(e) = cx.background_executor().spawn(async move { g() }).await {
                 let _ = this.update(cx, |t, cx| {
-                    t.notice = Some(e.to_string());
-                    cx.notify();
+                    let again: crate::Retry = std::rc::Rc::new(move |t: &mut Photos, cx: &mut Context<Photos>| t.server_call(f.clone(), cx));
+                    t.failed(e.to_string(), Some(again), cx);
                 });
             }
         })
         .detach();
+    }
+
+    /// A load that failed: say so, with a Retry that runs `again`.
+    fn load_failed(&mut self, what: &str, e: api::ApiError, again: fn(&mut Photos, &mut Context<Photos>), cx: &mut Context<Self>) {
+        self.failed(format!("Couldn't load {what}: {e}"), Some(std::rc::Rc::new(move |t: &mut Photos, cx: &mut Context<Photos>| again(t, cx))), cx);
     }
 
     // ------------------------------------------------------------------ adjustments
@@ -491,13 +513,15 @@ impl Photos {
 
     pub fn load_imports(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            if let Ok(v) = cx.background_executor().spawn(async { api::imports() }).await {
-                let _ = this.update(cx, |t, cx| {
+            let res = cx.background_executor().spawn(async { api::imports() }).await;
+            let _ = this.update(cx, |t, cx| match res {
+                Ok(v) => {
                     t.org.imports = Some(v);
                     t.view_dirty = true;
                     cx.notify();
-                });
-            }
+                }
+                Err(e) => t.load_failed("the imports", e, |t, cx| t.load_imports(cx), cx),
+            });
         })
         .detach();
     }

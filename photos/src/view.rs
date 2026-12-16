@@ -506,7 +506,23 @@ impl Photos {
                 .bg(rgba((pal().danger << 8) | 0x26))
                 .text_size(px(12.))
                 .child(symbol("dialog-warning", 14., pal().danger))
-                .child(div().flex_1().min_w_0().child(text))
+                .child(div().flex_1().min_w_0().child(text.clone()))
+                .when(self.notice_retry.as_ref().is_some_and(|(t, _)| *t == text), |d| {
+                    d.child(
+                        div()
+                            .id("notice-retry")
+                            .px(px(8.))
+                            .h(px(20.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .hover(|s| s.bg(rgba(pal().hover)))
+                            .child("Retry")
+                            .on_click(cx.listener(|this, _, _, cx| this.retry_notice(cx))),
+                    )
+                })
                 .child(
                     div()
                         .id("notice-close")

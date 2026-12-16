@@ -132,6 +132,11 @@ impl Photos {
                         });
                         continue;
                     }
+                    // "retry" presses the notice's Retry button
+                    "retry" => {
+                        let _ = _this.update(cx, |t, cx| t.retry_notice(cx));
+                        continue;
+                    }
                     // "filter:fav" toggles the Favourites filter
                     "filter" => {
                         let a = arg.to_string();

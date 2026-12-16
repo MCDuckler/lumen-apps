@@ -89,6 +89,9 @@ enum Msg {
     Event(api::Event),
 }
 
+/// A failed action, run again from the notice's Retry button.
+pub type Retry = std::rc::Rc<dyn Fn(&mut Photos, &mut Context<Photos>)>;
+
 pub struct Photos {
     pub lib: Library,
     pub status: Status,
@@ -122,6 +125,8 @@ pub struct Photos {
     /// When the level last changed (fade-in).
     pub level_t0: Instant,
     pub notice: Option<String>,
+    /// What the Retry button next to that notice runs (only while it shows that text).
+    pub notice_retry: Option<(String, Retry)>,
     /// Trash asked for photos that are in a published gallery: click again to confirm.
     pub confirm_trash: Option<Vec<String>>,
     pub win_size: (f32, f32),
@@ -214,6 +219,7 @@ impl Photos {
             pending_anchor: None,
             level_t0: Instant::now() - Duration::from_secs(1),
             notice: None,
+            notice_retry: None,
             confirm_trash: None,
             win_size: saved.size,
             save_due: None,
@@ -939,7 +945,7 @@ impl Photos {
 
     /// Runs a write against the server for the selection; the change comes back through the
     /// event stream and updates the view (applied locally at once too, for snappiness).
-    fn write(&mut self, local: impl Fn(&mut Item), call: impl FnOnce(Vec<String>) -> Result<(), api::ApiError> + Send + 'static, cx: &mut Context<Self>) {
+    fn write(&mut self, local: impl Fn(&mut Item), call: impl Fn(Vec<String>) -> Result<(), api::ApiError> + Send + Sync + 'static, cx: &mut Context<Self>) {
         let ids = self.selected_ids();
         if ids.is_empty() {
             return;
@@ -952,16 +958,25 @@ impl Photos {
         self.view_dirty = true;
         self.cache_dirty = true;
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let res = cx.background_executor().spawn(async move { call(ids) }).await;
-            if let Err(e) = res {
-                let _ = this.update(cx, |t, cx| {
-                    t.notice = Some(e.to_string());
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+        // the change shows already: a failed send offers to send it again
+        self.server(move || call(ids.clone()), cx);
+    }
+
+    /// Shows a failure in the status bar; `retry` puts a Retry button next to it.
+    pub fn failed(&mut self, msg: String, retry: Option<Retry>, cx: &mut Context<Self>) {
+        self.notice_retry = retry.map(|r| (msg.clone(), r));
+        self.notice = Some(msg);
+        cx.notify();
+    }
+
+    /// The Retry button: runs the failed action again.
+    pub fn retry_notice(&mut self, cx: &mut Context<Self>) {
+        let Some((text, r)) = self.notice_retry.take() else { return };
+        if self.notice.as_deref() == Some(text.as_str()) {
+            self.notice = None;
+        }
+        r(self, cx);
+        cx.notify();
     }
 
     pub fn rate(&mut self, r: i32, cx: &mut Context<Self>) {
