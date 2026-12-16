@@ -658,6 +658,7 @@ impl Photos {
         let need = (rect.w.max(rect.h) * scale) as u32;
         let editing = self.editor.as_ref().is_some_and(|e| e.id == id) && closing.is_none();
         if editing {
+            let _s = crate::perf::span("editor");
             self.edit_frame(window, cx);
         }
         let edit_img = self.editor.as_ref().filter(|_| editing).and_then(|e| e.image()).map(|r| r.img.clone());

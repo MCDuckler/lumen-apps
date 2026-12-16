@@ -7,6 +7,7 @@ mod dev;
 mod batch_film;
 mod compare;
 mod stock_compare;
+mod perf;
 mod frames;
 mod select;
 mod api;
@@ -602,6 +603,7 @@ impl Photos {
 
     /// Lays the grid out for `width` if anything changed; applies a pending zoom anchor.
     pub fn ensure_layout(&mut self, width: f32, height: f32) {
+        let _s = crate::perf::span("layout");
         self.refresh_view();
         let key = (width.round() as i32, (self.tile * 4.0).round() as i32, self.arrange, self.level, self.view_gen);
         if self.layout_key == Some(key) {

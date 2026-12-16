@@ -11,8 +11,8 @@
 
 use crate::layout::Rect;
 use gpui::{div, img, prelude::*, px, rgb, AnyElement, ObjectFit, RenderImage};
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Condvar, Mutex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Frame {
@@ -83,16 +83,47 @@ impl Frame {
     }
 }
 
-/// Darkroom borders made so far: (photo, pixel size) → image, and when last drawn.
-#[derive(Default)]
+/// Darkroom borders made so far: (photo, edge print, size bucket) → image, its pixel size, and
+/// when last drawn. They are made on worker threads: until one is ready the photo shows the
+/// nearest size already made (stretched), or no border.
 pub struct Cache {
-    map: HashMap<(String, String, u32, u32), (Arc<RenderImage>, u64)>,
+    map: HashMap<(String, String, u32), (Arc<RenderImage>, (u32, u32), u64)>,
     frame: u64,
+    jobs: Arc<(Mutex<Vec<Job>>, Condvar)>,
+    done: Arc<Mutex<Vec<(Key, Arc<RenderImage>, (u32, u32))>>>,
+    pending: HashSet<Key>,
+    workers: usize,
+}
+
+type Key = (String, String, u32);
+
+struct Job {
+    key: Key,
+    seed: u64,
+    w: u32,
+    h: u32,
+}
+
+const WORKERS: usize = 2;
+
+impl Default for Cache {
+    fn default() -> Self {
+        Cache { map: HashMap::new(), frame: 0, jobs: Default::default(), done: Default::default(), pending: HashSet::new(), workers: 0 }
+    }
 }
 
 impl Cache {
     pub fn begin_frame(&mut self) {
         self.frame += 1;
+        let done = std::mem::take(&mut *self.done.lock().unwrap());
+        for (k, img, size) in done {
+            self.pending.remove(&k);
+            self.map.insert(k, (img, size, self.frame));
+        }
+    }
+    /// Borders still being made (the caller keeps frames coming until they arrive).
+    pub fn pending(&self) -> bool {
+        !self.pending.is_empty()
     }
     /// Images not drawn for a while (the caller drops them from the GPU atlas).
     pub fn evict(&mut self) -> Vec<Arc<RenderImage>> {
@@ -100,14 +131,59 @@ impl Cache {
             return Vec::new();
         }
         let now = self.frame;
-        let old: Vec<_> = self.map.iter().filter(|(_, (_, f))| now.saturating_sub(*f) > 120).map(|(k, _)| k.clone()).collect();
-        old.into_iter().filter_map(|k| self.map.remove(&k)).map(|(i, _)| i).collect()
+        let old: Vec<_> = self.map.iter().filter(|(_, (_, _, f))| now.saturating_sub(*f) > 120).map(|(k, _)| k.clone()).collect();
+        old.into_iter().filter_map(|k| self.map.remove(&k)).map(|(i, _, _)| i).collect()
     }
-    fn border(&mut self, id: &str, brand: &str, w: u32, h: u32) -> Arc<RenderImage> {
+    /// The border for `id` at about `w`×`h` px (size bucket `bucket`), or the closest one made.
+    fn border(&mut self, id: &str, brand: &str, bucket: u32, w: u32, h: u32) -> Option<Arc<RenderImage>> {
         let frame = self.frame;
-        let e = self.map.entry((id.to_string(), brand.to_string(), w, h)).or_insert_with(|| (darkroom_border(seed(id), w, h, brand), frame));
-        e.1 = frame;
-        e.0.clone()
+        let key: Key = (id.to_string(), brand.to_string(), bucket);
+        let aspect = w as f32 / h.max(1) as f32;
+        let fits = |size: (u32, u32)| ((size.0 as f32 / size.1.max(1) as f32) / aspect - 1.0).abs() < 0.02;
+        if let Some(e) = self.map.get_mut(&key) {
+            if fits(e.1) {
+                e.2 = frame;
+                return Some(e.0.clone());
+            }
+        }
+        if !self.pending.contains(&key) {
+            self.pending.insert(key.clone());
+            self.spawn_workers();
+            let (q, cv) = &*self.jobs;
+            q.lock().unwrap().push(Job { key, seed: seed(id), w, h });
+            cv.notify_one();
+        }
+        // meanwhile: the nearest bucket of this photo's border
+        self.map
+            .iter_mut()
+            .filter(|((i, b, _), e)| i == id && b == brand && fits(e.1))
+            .min_by_key(|((_, _, k), _)| k.abs_diff(bucket))
+            .map(|(_, e)| {
+                e.2 = frame;
+                e.0.clone()
+            })
+    }
+    fn spawn_workers(&mut self) {
+        while self.workers < WORKERS {
+            self.workers += 1;
+            let (jobs, done) = (self.jobs.clone(), self.done.clone());
+            std::thread::Builder::new()
+                .name("darkroom-borders".into())
+                .spawn(move || loop {
+                    let job = {
+                        let (q, cv) = &*jobs;
+                        let mut q = q.lock().unwrap();
+                        while q.is_empty() {
+                            q = cv.wait(q).unwrap();
+                        }
+                        // the newest request first: what is on screen now
+                        q.pop().unwrap()
+                    };
+                    let img = darkroom_border(job.seed, job.w, job.h, &job.key.1);
+                    done.lock().unwrap().push((job.key, img, (job.w, job.h)));
+                })
+                .ok();
+        }
     }
 }
 
@@ -140,13 +216,14 @@ pub fn layers(f: Frame, cache: &mut Cache, id: &str, stock: Option<&str>, r: Rec
             let bucket = [192.0f32, 384.0, 768.0, 1280.0, 2048.0].into_iter().find(|b| *b >= long * 0.9).unwrap_or(2048.0);
             let k = bucket / long.max(1.0);
             let (pw, ph) = (((r.w * scale * k).round() as u32).max(8), ((r.h * scale * k).round() as u32).max(8));
-            let img_border = cache.border(id, &edge_brand(stock), pw, ph);
-            let m = Frame::BAND * r.w.max(r.h);
-            above.push(
-                abs(Rect { x: r.x - m, y: r.y - m, w: r.w + 2.0 * m, h: r.h + 2.0 * m })
-                    .child(img(img_border).size_full().object_fit(ObjectFit::Fill))
-                    .into_any_element(),
-            );
+            if let Some(img_border) = cache.border(id, &edge_brand(stock), bucket as u32, pw, ph) {
+                let m = Frame::BAND * r.w.max(r.h);
+                above.push(
+                    abs(Rect { x: r.x - m, y: r.y - m, w: r.w + 2.0 * m, h: r.h + 2.0 * m })
+                        .child(img(img_border).size_full().object_fit(ObjectFit::Fill))
+                        .into_any_element(),
+                );
+            }
         }
         Frame::Off => {}
     }

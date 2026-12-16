@@ -529,8 +529,12 @@ fn group_photos(n: usize) -> String {
 
 impl Render for Photos {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::perf::begin_frame();
         self.sync_meta_fields(cx);
-        self.refresh_view();
+        {
+            let _s = crate::perf::span("view");
+            self.refresh_view();
+        }
         self.run_dev_script(window, cx);
         self.watch_keys(cx);
         self.thumbs.begin_frame();
@@ -540,15 +544,30 @@ impl Render for Photos {
             (Status::Loading(n), true) => empty_state("emblem-photos", "Loading the library…", &group_photos(*n)),
             (Status::Offline(e), true) => empty_state("network-offline", "Photos can't reach the library", e),
             _ if self.view.is_empty() => self.empty_view(),
-            _ => self.grid(window, cx),
+            _ => {
+                let _s = crate::perf::span("grid");
+                self.grid(window, cx)
+            }
         };
-        let viewer = self.viewer_el(window, cx);
+        let viewer = {
+            let _s = crate::perf::span("viewer");
+            self.viewer_el(window, cx)
+        };
         // built before end_frame: its album covers ask for thumbnails too
-        let sidebar = self.sidebar_shown().then(|| self.sidebar(window, cx).into_any_element());
+        let sidebar = {
+            let _s = crate::perf::span("sidebar");
+            self.sidebar_shown().then(|| self.sidebar(window, cx).into_any_element())
+        };
         let toast = self.toast_el(cx);
         let popover = self.activity_popover(window, cx);
-        let compare = self.compare_el(window, cx);
-        let sheet = self.sheet_el(window, cx);
+        let compare = {
+            let _s = crate::perf::span("compare");
+            self.compare_el(window, cx)
+        };
+        let sheet = {
+            let _s = crate::perf::span("sheets");
+            self.sheet_el(window, cx)
+        };
         if let Some(f) = self.org.focus_next.take() {
             window.focus(&f, cx);
         }
@@ -559,6 +578,10 @@ impl Render for Photos {
         for old in self.frames.evict() {
             cx.drop_image(old, Some(window));
         }
+        if self.frames.pending() {
+            window.request_animation_frame();
+        }
+        crate::perf::end_frame();
         chrome::window_root()
             .drag_over::<gpui::ExternalPaths>(|s, _, _, _| s.bg(rgba(pal().accent_drop)))
             .on_drop(cx.listener(|this, p: &gpui::ExternalPaths, _, cx| this.on_files_dropped(p, cx)))
