@@ -619,7 +619,7 @@ impl Editor {
     }
 
     /// What gets rendered and saved: the recipe without the bypassed groups.
-    fn effective(&self) -> Recipe {
+    pub(crate) fn effective(&self) -> Recipe {
         let mut r = self.recipe.clone();
         for g in &self.bypass {
             g.neutral(&mut r);

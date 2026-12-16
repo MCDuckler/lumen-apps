@@ -59,6 +59,15 @@ pub struct Looks {
     pub menu_preset: Option<i64>,
 }
 
+/// A film-pipeline input id for one photo's frame at one size (`kind`).
+pub fn photo_input_id(photo: &str, kind: u64) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    photo.hash(&mut h);
+    kind.hash(&mut h);
+    h.finish()
+}
+
 pub fn label(name: &str) -> String {
     let file = name.rsplit('/').next().unwrap_or(name);
     file.trim_end_matches(".png").trim_end_matches(".PNG").to_string()
@@ -210,12 +219,15 @@ impl Photos {
                 f.stock = stock.clone();
                 recipe.film = Some(f);
                 let pipe = self.looks.film_pipe.clone();
+                // the pipeline caches stages by input id and size: same-size frames of two photos
+                // must not share one
+                let input = photo_input_id(&e.id, 2);
                 cx.spawn(async move |this, cx| {
                     let got = cx
                         .background_executor()
                         .spawn(async move {
                             let mut p = pipe.lock().ok()?;
-                            let out = p3k_render::film::render_recipe(&lin, 2, &recipe, auto_ev, &mut p)?;
+                            let out = p3k_render::film::render_recipe(&lin, input, &recipe, auto_ev, &mut p)?;
                             let frame = image::RgbaImage::from_raw(out.w as u32, out.h as u32, out.to_bgra8())?;
                             Some(Arc::new(RenderImage::new([image::Frame::new(frame)])))
                         })
@@ -303,6 +315,7 @@ impl Photos {
     }
 
     pub fn set_hover(&mut self, h: Option<Hover>, cx: &mut Context<Self>) {
+        let h = h.filter(|_| self.stock_cmp.is_none()); // the comparison covers the photo
         let Some(e) = self.editor.as_mut() else { return };
         if e.hover == h {
             return;
@@ -718,6 +731,8 @@ impl Photos {
         let loading = e.film_base.is_none();
         let dim = pal().text_dim;
         let film = r.film.clone();
+        let comparing = self.stock_cmp.is_some();
+        let in_cmp: Vec<String> = self.stock_cmp.as_ref().map(|c| c.stocks.clone()).unwrap_or_default();
         out.push(
             div()
                 .flex()
@@ -733,6 +748,22 @@ impl Photos {
                             Some(f) => format!("{} on {}", film_label(&f.stock), film_label(&f.paper.clone().or_else(|| default_paper(&f.stock)).unwrap_or_default())),
                             None => "Exposed on a negative, printed on paper".into(),
                         })),
+                )
+                .child(
+                    div()
+                        .id("fs-cmp")
+                        .px(px(8.))
+                        .h(px(22.))
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .text_size(px(11.))
+                        .cursor_pointer()
+                        .when(comparing, |d| d.bg(rgb(pal().accent)).text_color(rgb(0xffffff)))
+                        .when(!comparing, |d| d.text_color(rgb(dim)).hover(|s| s.bg(rgba(pal().hover))))
+                        .child(if comparing { "Done" } else { "Compare" })
+                        .tooltip(tip("Print this photo on several stocks side by side"))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_stock_compare(cx))),
                 )
                 .when(film.is_some(), |d| {
                     d.child(
@@ -834,11 +865,20 @@ impl Photos {
                     .into_any_element(),
             );
         }
+        if comparing {
+            out.push(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(dim))
+                    .child(format!("Ctrl-click stocks to add or remove them (up to {}). Click a print to use it.", crate::stock_compare::MAX_STOCKS))
+                    .into_any_element(),
+            );
+        }
         let mut tiles: Vec<AnyElement> = Vec::new();
         for (i, (n, l)) in STOCKS.iter().enumerate() {
             let name = n.to_string();
             let thumb = self.looks.film_thumbs.get(*n).cloned();
-            let on = film.as_ref().is_some_and(|f| f.stock == *n);
+            let on = if comparing { in_cmp.iter().any(|s| s == n) } else { film.as_ref().is_some_and(|f| f.stock == *n) };
             let (h1, h2, a1) = (name.clone(), name.clone(), name.clone());
             tiles.push(
                 self.tile(("fs-s", i), l.to_string(), thumb, tile_w, tile_h, on, hover == Some(Hover::Film(name.clone())), None, window, cx)
@@ -848,7 +888,15 @@ impl Photos {
                             this.set_hover(want, cx)
                         }
                     }))
-                    .on_click(cx.listener(move |this, _, _, cx| this.apply_film(Some(a1.clone()), cx)))
+                    .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                        if this.stock_cmp.is_some() && (ev.modifiers().control || ev.modifiers().platform) {
+                            this.stock_compare_toggle(&a1, cx)
+                        } else if this.stock_cmp.is_some() {
+                            this.stock_compare_pick(a1.clone(), cx)
+                        } else {
+                            this.apply_film(Some(a1.clone()), cx)
+                        }
+                    }))
                     .into_any_element(),
             );
         }

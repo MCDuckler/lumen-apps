@@ -6,6 +6,7 @@ mod activity;
 mod dev;
 mod batch_film;
 mod compare;
+mod stock_compare;
 mod frames;
 mod select;
 mod api;
@@ -161,6 +162,7 @@ pub struct Photos {
     pub sweep: Option<select::Sweep>,
     pub sweep_ended: bool,
     pub compare: Option<compare::Compare>,
+    pub stock_cmp: Option<stock_compare::StockCompare>,
     /// Space went down in the grid at this time: held long, its release closes the viewer.
     pub space_peek: Option<std::time::Instant>,
     /// Space is down (last event): its auto-repeats must not toggle the viewer.
@@ -238,6 +240,7 @@ impl Photos {
             sweep: None,
             sweep_ended: false,
             compare: None,
+            stock_cmp: None,
             space_peek: None,
             space_down: None,
             keys_sub: None,
@@ -1138,6 +1141,9 @@ impl Photos {
     fn on_deselect(&mut self, _: &Deselect, _: &mut Window, cx: &mut Context<Self>) {
         if self.comparing() {
             return self.close_compare(cx);
+        }
+        if self.stock_comparing() {
+            return self.close_stock_compare(cx);
         }
         if self.editing() && self.cropping() {
             return self.set_edit_tab(editor::Tab::Adjust, cx);

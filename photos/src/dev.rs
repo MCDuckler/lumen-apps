@@ -101,7 +101,35 @@ impl Photos {
                     "shot" => {
                         let dir = std::env::var("P3K_DEV_SHOTS").unwrap_or_else(|_| "/tmp".into());
                         let path = format!("{dir}/{arg}.png");
-                        let _ = cx.background_executor().spawn(async move { std::process::Command::new("grim").arg(path).status() }).await;
+                        // P3K_DEV_SHOT_CMD: a capture command given the path (e.g. one that grabs only
+                        // this window); plain grim takes the whole screen
+                        let _ = cx
+                            .background_executor()
+                            .spawn(async move {
+                                match std::env::var("P3K_DEV_SHOT_CMD") {
+                                    Ok(c) => std::process::Command::new(c).arg(path).status(),
+                                    Err(_) => std::process::Command::new("grim").arg(path).status(),
+                                }
+                            })
+                            .await;
+                        continue;
+                    }
+                    // "stockcmp" toggles the stock comparison, "stockcmp:STOCK" adds/removes a stock,
+                    // "stockcmp:@N" clicks the Nth print
+                    "stockcmp" => {
+                        let a = arg.to_string();
+                        let _ = _this.update(cx, |t, cx| {
+                            if a.is_empty() {
+                                t.toggle_stock_compare(cx)
+                            } else if let Some(n) = a.strip_prefix('@') {
+                                let s = t.stock_cmp.as_ref().and_then(|c| c.stocks.get(n.parse::<usize>().unwrap_or(0)).cloned());
+                                if let Some(s) = s {
+                                    t.stock_compare_pick(s, cx)
+                                }
+                            } else {
+                                t.stock_compare_toggle(&a, cx)
+                            }
+                        });
                         continue;
                     }
                     // "keydown:space,REPEATS" presses (and auto-repeats) a key, "keyup:space" releases it

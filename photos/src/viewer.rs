@@ -516,6 +516,12 @@ impl Photos {
 
     fn on_stage_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let at = self.local(ev.position);
+        if self.stock_comparing() {
+            if let Some(s) = self.stock_compare_hit(at) {
+                self.stock_compare_pick(s, cx);
+            }
+            return;
+        }
         // the split view's divider: drag it, not the photo
         if let Some(e) = self.editor.as_mut().filter(|e| e.split.is_some()) {
             if let Some((dx, left, w)) = e.split_at.get() {
@@ -688,6 +694,11 @@ impl Photos {
             if let Some((s, before)) = self.editor.as_ref().and_then(|e| e.split.zip(e.before_img())) {
                 self.split_layers(&mut layers, before, s, rect, area, cx);
             }
+            if self.stock_cmp.is_some() {
+                self.stock_compare_layers(&mut layers, area, fit.w / fit.h.max(1.0), window, cx);
+            }
+        } else if !editing && self.stock_cmp.is_some() {
+            self.close_stock_compare(cx);
         }
 
         // what the photo is still waiting for: a pill over its corner
