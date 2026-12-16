@@ -529,6 +529,12 @@ pub fn galleries() -> Result<Option<Vec<Gallery>>> {
     ))
 }
 
+/// Each gallery's photos changed since its last sync: (gallery id, changed).
+pub fn galleries_changed() -> Result<Vec<(i64, i64)>> {
+    let v = get_json("/api/activity/galleries")?;
+    Ok(v.as_array().into_iter().flatten().filter_map(|g| Some((g["id"].as_i64()?, g["changed"].as_i64()?))).collect())
+}
+
 pub fn publish_album(album: i64, title: &str) -> Result<()> {
     post_json("/api/publish/targets", &json!({"album_id": album, "title": title})).map(|_| ())
 }

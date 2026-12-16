@@ -172,8 +172,44 @@ impl Photos {
                     let album = g.album_id;
                     let current = false; // the album row shows the selection
                     let n = if g.live < g.total { format!("{} / {}", group(g.live as usize), group(g.total as usize)) } else { group(g.live as usize) };
+                    let gid = g.id;
+                    let syncing = self.activity.publish.iter().find(|p| p.0 == gid).copied();
+                    let changed = self.activity.changed.get(&gid).copied().filter(|n| *n > 0 && syncing.is_none());
+                    let label = match (syncing, changed) {
+                        (Some((_, done, total)), _) => div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .text_size(px(11.))
+                            .text_color(rgb(pal().text_dim))
+                            .child(lumen_ui::controls::spinner(10., pal().text_dim, window))
+                            .child(if total > 0 { format!("{} / {}", group(done as usize), group(total as usize)) } else { "…".into() })
+                            .into_any_element(),
+                        (None, Some(c)) => div()
+                            .id(("gal-sync", i))
+                            .flex_none()
+                            .px(px(7.))
+                            .h(px(18.))
+                            .flex()
+                            .items_center()
+                            .rounded_full()
+                            .bg(rgba((pal().accent << 8) | 0x26))
+                            .text_size(px(10.5))
+                            .text_color(rgb(pal().accent))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgba((pal().accent << 8) | 0x44)))
+                            .child(format!("{} changed", group(c as usize)))
+                            .tooltip(lumen_ui::controls::tip("Sync now: renders and uploads the changed photos"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.sync_gallery_now(gid, cx);
+                            }))
+                            .into_any_element(),
+                        (None, None) => div().flex_none().text_size(px(11.)).text_color(rgb(pal().text_dim)).child(n).into_any_element(),
+                    };
                     let row = chrome::sidebar_item_with(("gallery", i), symbol("globe", 16., pal().text_dim), g.title.clone(), current)
-                        .child(div().flex_none().text_size(px(11.)).text_color(rgb(pal().text_dim)).child(n))
+                        .child(label)
                         .tooltip(lumen_ui::controls::tip(g.url.clone()))
                         .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev, w, cx| this.album_menu(album, ev, w, cx)))
                         .on_click(cx.listener(move |this, _, _, cx| this.set_scope(Scope::Album(album), cx)));

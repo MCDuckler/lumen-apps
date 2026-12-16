@@ -10,6 +10,7 @@
 //!   click); `release:X,Y` lets go, so a `shot` can catch the drag in between
 //! - `move:X,Y` pointer move (hover)
 //! - `shot:NAME` full-screen screenshot to `$P3K_DEV_SHOTS/NAME.png` (grim)
+//! - `action:photos::Name` dispatches an action by name
 //! - `quit`
 //!
 //! Coordinates may name grid tiles instead: `@tN` = tile N's centre, `@cN` = its check circle
@@ -145,6 +146,10 @@ impl Photos {
                             mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position: p, modifiers: m, click_count: 1 }));
                         }
                     }
+                    "action" => match cx.build_action(&arg, None) {
+                        Ok(a) => window.dispatch_action(a, cx),
+                        Err(e) => eprintln!("dev script: no action {arg}: {e}"),
+                    },
                     "quit" => cx.quit(),
                     other => eprintln!("dev script: unknown step {other:?}"),
                 });

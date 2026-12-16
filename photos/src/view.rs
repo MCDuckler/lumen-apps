@@ -545,6 +545,7 @@ impl Render for Photos {
         // built before end_frame: its album covers ask for thumbnails too
         let sidebar = self.sidebar_shown().then(|| self.sidebar(window, cx).into_any_element());
         let toast = self.toast_el(cx);
+        let popover = self.activity_popover(window, cx);
         let sheet = self.sheet_el(window, cx);
         if let Some(f) = self.org.focus_next.take() {
             window.focus(&f, cx);
@@ -631,6 +632,7 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_set_sort))
             .on_action(cx.listener(Self::on_toggle_stacks))
             .on_action(cx.listener(Self::on_cycle_frame))
+            .on_action(cx.listener(Self::on_show_activity))
             .on_action(cx.listener(Self::on_invert_selection))
             .on_action(cx.listener(Self::on_select_edited))
             .on_action(cx.listener(Self::on_select_unrated))
@@ -676,6 +678,7 @@ impl Render for Photos {
                                     .child(chrome::scroll_edge_fade()),
                             )
                             .children(viewer)
+                            .children(popover)
                             .children(toast),
                     ),
             )

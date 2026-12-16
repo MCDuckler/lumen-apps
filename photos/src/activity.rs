@@ -22,6 +22,13 @@ pub struct Activity {
     samples: std::collections::VecDeque<(Instant, u64)>,
     watching: bool,
     ticking: bool,
+    /// Gallery uploads running: (gallery id, done, total).
+    pub publish: Vec<(i64, u64, u64)>,
+    /// Photos changed since each gallery's last sync (gallery id → count).
+    pub changed: std::collections::HashMap<i64, i64>,
+    changed_at: Option<Instant>,
+    pub popover: bool,
+    renders: u64,
 }
 
 pub fn thousands(n: u64) -> String {
@@ -102,6 +109,29 @@ impl Photos {
         }
         a.thumbs_left = left;
         a.renders_queued = v["renders"]["queued"].as_u64().unwrap_or(0);
+        a.renders = a.renders_queued + v["renders"]["inflight"].as_u64().unwrap_or(0);
+        let was_publishing = !a.publish.is_empty();
+        a.publish = v["publish"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|j| Some((j["target_id"].as_i64()?, j["done"].as_u64().unwrap_or(0), j["total"].as_u64().unwrap_or(0))))
+            .collect();
+        // gallery change counts: every minute, and right after a sync finishes
+        let stale = a.changed_at.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) || (was_publishing && a.publish.is_empty());
+        if stale {
+            a.changed_at = Some(Instant::now());
+            cx.spawn(async move |this, cx| {
+                if let Ok(c) = cx.background_executor().spawn(async { api::galleries_changed() }).await {
+                    let _ = this.update(cx, |t, cx| {
+                        t.activity.changed = c.into_iter().collect();
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
+        let a = &mut self.activity;
         let c = &v["convert"];
         let state = c["state"].as_str().unwrap_or("idle").to_string();
         a.job = (state == "running").then(|| {
@@ -129,16 +159,125 @@ impl Photos {
             self.reload_presets(cx);
         }
         cx.notify();
-        self.activity.job.is_some() || self.activity.thumbs_left > 0
+        self.activity.job.is_some() || self.activity.thumbs_left > 0 || !self.activity.publish.is_empty()
+    }
+
+    fn gallery_title(&self, id: i64) -> String {
+        self.share.galleries.as_ref().and_then(|g| g.iter().find(|g| g.id == id)).map(|g| g.title.clone()).unwrap_or_else(|| "Gallery".into())
+    }
+
+    /// Starts syncing gallery `id` now (the activity pill follows it).
+    pub fn sync_gallery_now(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.activity.publish.push((id, 0, 0));
+        self.activity.changed.remove(&id);
+        cx.spawn(async move |this, cx| {
+            let r = cx.background_executor().spawn(async move { api::sync_gallery(id) }).await;
+            let _ = this.update(cx, |t, cx| {
+                if let Err(e) = r {
+                    t.toast(format!("Couldn't start the sync: {e}"), false, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The list behind the pill: everything the server is busy with, and galleries waiting.
+    pub fn activity_popover(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let a = &self.activity;
+        if !a.popover {
+            return None;
+        }
+        let dim = pal().text_dim;
+        let row = |icon: AnyElement, title: String, detail: String| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .py(px(6.))
+                .child(div().w(px(16.)).flex().justify_center().child(icon))
+                .child(div().flex_1().min_w_0().flex().flex_col().child(div().text_size(px(12.)).truncate().child(title)).child(div().text_size(px(11.)).text_color(rgb(dim)).truncate().child(detail)))
+        };
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if let Some((kind, stage, done, total)) = &a.job {
+            rows.push(row(spinner(12., dim, window), if kind == "revert" { "Undoing film conversion".into() } else { "Converting to film".into() }, if *total > 0 { format!("{} / {} · {stage}", thousands(*done), thousands(*total)) } else { stage.clone() }).into_any_element());
+        }
+        if a.thumbs_left > 0 {
+            let e = a.eta();
+            rows.push(row(spinner(12., dim, window), format!("Thumbnails: {} left", thousands(a.thumbs_left)), if e.is_empty() { "Paused while you browse; photos on screen go first".into() } else { e }).into_any_element());
+        }
+        if a.renders > 0 {
+            rows.push(row(symbol("image-x-generic", 13., dim), format!("Full-size renders: {} queued", thousands(a.renders)), "For exports and galleries".into()).into_any_element());
+        }
+        for (id, done, total) in &a.publish {
+            rows.push(row(spinner(12., dim, window), format!("Syncing {}", self.gallery_title(*id)), if *total > 0 { format!("{} / {} photos", thousands(*done), thousands(*total)) } else { "Starting…".into() }).into_any_element());
+        }
+        let mut waiting: Vec<(i64, i64)> = a.changed.iter().filter(|(id, n)| **n > 0 && !a.publish.iter().any(|p| p.0 == **id)).map(|(a, b)| (*a, *b)).collect();
+        waiting.sort_by_key(|(_, n)| -n);
+        if !waiting.is_empty() {
+            rows.push(div().pt(px(6.)).text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(dim)).child("GALLERIES WITH CHANGES").into_any_element());
+            for (id, n) in waiting {
+                rows.push(
+                    row(symbol("globe", 13., dim), self.gallery_title(id), format!("{} {} changed", thousands(n as u64), if n == 1 { "photo" } else { "photos" }))
+                        .child(
+                            div()
+                                .id(("pop-sync", id as usize))
+                                .px(px(10.))
+                                .h(px(24.))
+                                .flex()
+                                .items_center()
+                                .rounded_full()
+                                .bg(rgba(pal().hover))
+                                .text_size(px(11.))
+                                .cursor_pointer()
+                                .child("Sync")
+                                .on_click(cx.listener(move |this, _, _, cx| this.sync_gallery_now(id, cx))),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+        if rows.is_empty() {
+            rows.push(div().py(px(6.)).text_size(px(12.)).text_color(rgb(dim)).child("Nothing running").into_any_element());
+        }
+        Some(
+            div()
+                .id("activity-pop")
+                .occlude()
+                .absolute()
+                .top(px(lumen_ui::theme::TOOLBAR_H + 4.0))
+                .left(px(180.))
+                .w(px(340.))
+                .max_h(px(420.))
+                .overflow_y_scroll()
+                .p(px(12.))
+                .rounded(px(12.))
+                .bg(rgba(pal().menu_solid))
+                .border_1()
+                .border_color(rgba(pal().hairline))
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .children(rows)
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.activity.popover = false;
+                    cx.notify();
+                }))
+                .into_any_element(),
+        )
     }
 
     /// The toolbar's activity indicator (None when the server is idle).
-    pub fn activity_el(&self, window: &Window) -> Option<AnyElement> {
+    pub fn activity_el(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let a = &self.activity;
         let (text, detail): (String, String) = if let Some((kind, stage, done, total)) = &a.job {
             let what = if kind == "revert" { "Undoing film conversion" } else { "Converting to film" };
             let t = if *total > 0 && stage == "photos" || kind == "revert" { format!("{what} · {} / {}", thousands(*done), thousands(*total)) } else { format!("{what}…") };
             (t, "Saving the new recipes; the grid follows as thumbnails are rebuilt".into())
+        } else if let Some((id, done, total)) = a.publish.first() {
+            let t = if *total > 0 { format!("Syncing {} · {} / {}", self.gallery_title(*id), thousands(*done), thousands(*total)) } else { format!("Syncing {}…", self.gallery_title(*id)) };
+            (t, "Rendering and uploading the gallery's changed photos".into())
         } else if a.thumbs_left > 0 {
             let e = a.eta();
             let t = format!("Updating {} {}", thousands(a.thumbs_left), if a.thumbs_left == 1 { "thumbnail" } else { "thumbnails" });
@@ -161,6 +300,11 @@ impl Photos {
                 .child(spinner(12., pal().text_dim, window))
                 .child(div().truncate().max_w(px(320.)).child(text))
                 .tooltip(tip(detail))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.activity.popover = !this.activity.popover;
+                    cx.notify();
+                }))
                 .into_any_element(),
         )
     }

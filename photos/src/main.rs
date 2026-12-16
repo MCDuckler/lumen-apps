@@ -43,7 +43,7 @@ actions!(
         SheetCancel, RotateLeft, RotateRight, CopyAdjustments, PasteAdjustments, Cull, ToggleStrip, ToggleUnrated,
         ExportPhotos, CopyPhotos, SetWallpaper, OpenDefault, PublishAlbum, CopyGalleryLink, OpenGallery, SyncGallery,
         GalleryQr, Unpublish, Search, Keywords, ToggleRatings, ToggleSidebar, ShowShortcuts, GoBack, GoForward,
-        ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, EditInWeb, CropMode, LooksMode, ConvertLutsToFilm, UndoFilmConversion, AdjustDates, ToggleStacks, CycleFrame, KeepOnlyInBurst,
+        ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, EditInWeb, CropMode, LooksMode, ConvertLutsToFilm, UndoFilmConversion, AdjustDates, ToggleStacks, CycleFrame, ShowActivity, KeepOnlyInBurst,
         PresetApply, PresetUpdate, PresetApplyLinked, PresetRename, PresetDelete
     ]
 );
@@ -1433,6 +1433,10 @@ impl Photos {
     fn on_toggle_ratings(&mut self, _: &ToggleRatings, _: &mut Window, cx: &mut Context<Self>) {
         self.show_ratings = !self.show_ratings;
         self.remember();
+        cx.notify();
+    }
+    fn on_show_activity(&mut self, _: &ShowActivity, _: &mut Window, cx: &mut Context<Self>) {
+        self.activity.popover = !self.activity.popover;
         cx.notify();
     }
     fn on_cycle_frame(&mut self, _: &CycleFrame, _: &mut Window, cx: &mut Context<Self>) {
