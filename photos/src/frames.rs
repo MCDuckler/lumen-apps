@@ -313,6 +313,78 @@ fn text_cov(text: &[char], u: f32, v: f32, px: f32) -> f32 {
 /// lettering the film's edge print (dense on the negative, so light on the print), white
 /// specks the dust that was on the negative.
 pub fn darkroom_border(seed: u64, w: u32, h: u32, brand: &str) -> Arc<RenderImage> {
+    let (px, ow, oh) = darkroom_pixels(seed, w, h, brand);
+    // GPUI takes straight (not premultiplied) BGRA
+    let buf = image::RgbaImage::from_raw(ow, oh, px).expect("border buffer");
+    Arc::new(RenderImage::new([image::Frame::new(buf)]))
+}
+
+/// A photo framed as on screen, for export: paper around it (Darkroom: the print a little
+/// off-centre, its black border and edge print drawn at the photo's full size).
+pub fn frame_image(f: Frame, id: &str, stock: Option<&str>, photo: &image::RgbImage) -> image::RgbImage {
+    let (w, h) = photo.dimensions();
+    let long = w.max(h) as f32;
+    let (mat, band) = match f {
+        Frame::Off => return photo.clone(),
+        Frame::Gallery => ((0.045 * long).round() as i32, 0),
+        Frame::Darkroom => ((0.085 * long).round() as i32, (Frame::BAND * long).round() as i32),
+    };
+    let (cw, ch) = (w as i32 + 2 * mat, h as i32 + 2 * mat);
+    let paper = f.paper();
+    let pc = image::Rgb([(paper >> 16) as u8, (paper >> 8) as u8, paper as u8]);
+    let mut out = image::RgbImage::from_pixel(cw as u32, ch as u32, pc);
+    // the print sits off-centre on the paper the same way as on screen
+    let (dx, dy) = if f == Frame::Darkroom {
+        let room = (mat - band) as f32;
+        let mut rng = Rng(seed(id) ^ 0x5eed);
+        ((rng.range(-0.45, 0.45) * room) as i32, (rng.range(-0.45, 0.45) * room) as i32)
+    } else {
+        (0, 0)
+    };
+    let (ox, oy) = (mat - dx, mat - dy);
+    image::imageops::overlay(&mut out, photo, ox as i64, oy as i64);
+    match f {
+        Frame::Gallery => {
+            let t = ((mat as f32 * 0.22) / 8.0).clamp(1.0, 0.004 * long).round() as i32;
+            let black = image::Rgb([16, 16, 16]);
+            for y in (oy - t)..(oy + h as i32 + t) {
+                for x in (ox - t)..(ox + w as i32 + t) {
+                    let inside = x >= ox && x < ox + w as i32 && y >= oy && y < oy + h as i32;
+                    if !inside && x >= 0 && y >= 0 && x < cw && y < ch {
+                        out.put_pixel(x as u32, y as u32, black);
+                    }
+                }
+            }
+        }
+        Frame::Darkroom => {
+            let (px, bw, bh) = darkroom_pixels(seed(id), w, h, &edge_brand(stock));
+            let (bx, by) = (ox - band, oy - band);
+            for y in 0..bh as i32 {
+                for x in 0..bw as i32 {
+                    let o = ((y * bw as i32 + x) * 4) as usize;
+                    let a = px[o + 3] as f32 / 255.0;
+                    if a <= 0.0 {
+                        continue;
+                    }
+                    let (tx, ty) = (bx + x, by + y);
+                    if tx < 0 || ty < 0 || tx >= cw || ty >= ch {
+                        continue;
+                    }
+                    let d = out.get_pixel_mut(tx as u32, ty as u32);
+                    // BGRA over RGB
+                    for (c, s) in [(0usize, 2usize), (1, 1), (2, 0)] {
+                        d.0[c] = (d.0[c] as f32 * (1.0 - a) + px[o + s] as f32 * a).round() as u8;
+                    }
+                }
+            }
+        }
+        Frame::Off => {}
+    }
+    out
+}
+
+/// The darkroom border's straight BGRA pixels and size.
+fn darkroom_pixels(seed: u64, w: u32, h: u32, brand: &str) -> (Vec<u8>, u32, u32) {
     let mut rng = Rng(seed);
     let long = w.max(h) as f32;
     let landscape = w >= h;
@@ -449,9 +521,7 @@ pub fn darkroom_border(seed: u64, w: u32, h: u32, brand: &str) -> Arc<RenderImag
             px[o + 3] = (alpha * 255.0) as u8;
         }
     }
-    // GPUI takes straight (not premultiplied) BGRA
-    let buf = image::RgbaImage::from_raw(ow as u32, oh as u32, px).expect("border buffer");
-    Arc::new(RenderImage::new([image::Frame::new(buf)]))
+    (px, ow as u32, oh as u32)
 }
 
 /// Signed distance inside a rounded rectangle given distances to its four sides.
@@ -499,6 +569,28 @@ mod tests {
         assert_eq!(edge_brand(None), "SAFETY FILM");
         for c in edge_brand(Some("kodak_vision3_250d")).chars().filter(|c| *c != ' ') {
             assert!(GLYPHS.iter().any(|(g, _)| *g == c), "no glyph for {c}");
+        }
+    }
+    #[test]
+    fn export_frame_wraps_the_photo() {
+        let photo = image::RgbImage::from_pixel(600, 400, image::Rgb([200, 30, 30]));
+        for f in [Frame::Gallery, Frame::Darkroom] {
+            let out = frame_image(f, "x", Some("kodak_portra_160"), &photo);
+            let (w, h) = out.dimensions();
+            assert!(w > 600 && h > 400);
+            // paper in the corner, the photo in the middle
+            assert_eq!(out.get_pixel(1, 1).0, [(f.paper() >> 16) as u8, (f.paper() >> 8) as u8, f.paper() as u8]);
+            assert_eq!(out.get_pixel(w / 2, h / 2).0, [200, 30, 30]);
+        }
+    }
+    /// P3K_FRAME_IN=a.jpg P3K_FRAME_OUT=dir cargo test -- --ignored frame_sample
+    #[test]
+    #[ignore]
+    fn frame_sample() {
+        let (Ok(i), Ok(o)) = (std::env::var("P3K_FRAME_IN"), std::env::var("P3K_FRAME_OUT")) else { return };
+        let img = image::open(&i).unwrap().to_rgb8();
+        for f in [Frame::Gallery, Frame::Darkroom] {
+            frame_image(f, "sample", Some("kodak_portra_160"), &img).save(format!("{o}/{}.jpg", f.key())).unwrap();
         }
     }
     #[test]

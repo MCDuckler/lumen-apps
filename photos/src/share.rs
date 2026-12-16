@@ -28,6 +28,8 @@ pub struct Share {
     /// Index into SIZES / QUALITIES.
     pub size: usize,
     pub quality: usize,
+    /// A print frame around exported JPEGs.
+    pub frame: crate::frames::Frame,
     /// Published galleries; None until loaded or when publishing isn't set up.
     pub galleries: Option<Vec<api::Gallery>>,
     pub busy: bool,
@@ -35,7 +37,7 @@ pub struct Share {
 
 impl Default for Share {
     fn default() -> Self {
-        Share { format: Format::Jpeg, size: 0, quality: 0, galleries: None, busy: false }
+        Share { format: Format::Jpeg, size: 0, quality: 0, frame: crate::frames::Frame::Off, galleries: None, busy: false }
     }
 }
 
@@ -132,6 +134,19 @@ impl Photos {
             let labels: Vec<&str> = QUALITIES.iter().map(|s| s.1).collect();
             segmented_text("x-quality", &labels, 68., self.share.quality, move |i, w: &mut Window, cx: &mut App| l(&i, w, cx), window)
         };
+        let frame = {
+            use crate::frames::Frame;
+            let l = cx.listener(|this: &mut Photos, i: &usize, _, cx| {
+                this.share.frame = [Frame::Off, Frame::Gallery, Frame::Darkroom][*i];
+                cx.notify();
+            });
+            let at = match self.share.frame {
+                Frame::Off => 0,
+                Frame::Gallery => 1,
+                Frame::Darkroom => 2,
+            };
+            segmented_text("x-frame", &["None", "Gallery", "Darkroom"], 80., at, move |i, w: &mut Window, cx: &mut App| l(&i, w, cx), window)
+        };
         let note = if jpeg {
             "With each photo's Photoshopper edit. Videos are copied as they are."
         } else {
@@ -142,7 +157,7 @@ impl Photos {
             .flex_col()
             .gap(px(10.))
             .child(row("Format", fmt.into_any_element()))
-            .when(jpeg, |d| d.child(row("Size", size.into_any_element())).child(row("Quality", quality.into_any_element())))
+            .when(jpeg, |d| d.child(row("Size", size.into_any_element())).child(row("Quality", quality.into_any_element())).child(row("Frame", frame.into_any_element())))
             .child(div().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(format!("{note} Saved to a new folder in Downloads.")))
             .into_any_element()
     }
@@ -151,6 +166,8 @@ impl Photos {
         let jpeg = self.share.format == Format::Jpeg;
         let long_edge = Some(SIZES[self.share.size].0).filter(|&s| s > 0);
         let quality = QUALITIES[self.share.quality].0;
+        let frame = self.share.frame;
+        let stocks: std::collections::HashMap<String, Option<String>> = ids.iter().filter_map(|id| Some((id.clone(), self.lib.get(id)?.film.clone()))).collect();
         // (id, original path, is video, file name)
         let items: Vec<(String, Option<PathBuf>, bool, String)> =
             ids.iter().filter_map(|id| self.lib.get(id)).map(|i| (i.id.clone(), i.path.clone().map(PathBuf::from), i.is_video(), i.filename.clone())).collect();
@@ -160,7 +177,7 @@ impl Photos {
         self.progress(format!("Exporting {n} {}…", if n == 1 { "photo" } else { "photos" }), cx);
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Progress>();
         std::thread::spawn(move || {
-            let res = export_work(&items, jpeg, long_edge, quality, &tx);
+            let res = export_work(&items, jpeg, long_edge, quality, frame, &stocks, &tx);
             let _ = tx.unbounded_send(Progress::Done(res));
         });
         cx.spawn(async move |this, cx| {
@@ -471,6 +488,8 @@ fn export_work(
     jpeg: bool,
     long_edge: Option<u32>,
     quality: u8,
+    frame: crate::frames::Frame,
+    stocks: &std::collections::HashMap<String, Option<String>>,
     tx: &futures::channel::mpsc::UnboundedSender<Progress>,
 ) -> Result<(usize, Vec<String>, PathBuf), String> {
     let dir = export_dir();
@@ -523,7 +542,15 @@ fn export_work(
         for f in v["files"].as_array().into_iter().flatten() {
             let Some(name) = f["name"].as_str() else { continue };
             let out = name.strip_suffix("-edit.jpg").map(|s| format!("{s}.jpg")).unwrap_or_else(|| name.to_string());
-            if api::export_file(&job, name, &unique(&dir, &out)).is_ok() {
+            let to = unique(&dir, &out);
+            if api::export_file(&job, name, &to).is_ok() {
+                if frame != crate::frames::Frame::Off {
+                    let id = items.iter().find(|(_, _, _, f)| stem(f) == stem(&out)).map(|(id, ..)| id.clone()).unwrap_or_default();
+                    let _ = tx.unbounded_send(Progress::Step(format!("Framing {out}…")));
+                    if let Err(e) = frame_file(&to, frame, &id, stocks.get(&id).cloned().flatten().as_deref(), quality) {
+                        eprintln!("export: framing {out}: {e}");
+                    }
+                }
                 ok += 1;
                 saved.insert(stem(&out));
             }
@@ -535,6 +562,27 @@ fn export_work(
         }
     }
     Ok((ok, failed, dir))
+}
+
+/// Puts a print frame around an exported JPEG, in place, keeping its EXIF and colour profile.
+fn frame_file(p: &Path, frame: crate::frames::Frame, id: &str, stock: Option<&str>, quality: u8) -> Result<(), String> {
+    use image::{ImageDecoder, ImageEncoder};
+    let file = std::io::BufReader::new(std::fs::File::open(p).map_err(|e| e.to_string())?);
+    let mut dec = image::codecs::jpeg::JpegDecoder::new(file).map_err(|e| e.to_string())?;
+    let exif = dec.exif_metadata().ok().flatten();
+    let icc = dec.icc_profile().ok().flatten();
+    let img = image::DynamicImage::from_decoder(dec).map_err(|e| e.to_string())?.to_rgb8();
+    let out = crate::frames::frame_image(frame, id, stock, &img);
+    let f = std::fs::File::create(p).map_err(|e| e.to_string())?;
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(f), quality.clamp(1, 100));
+    if let Some(e) = exif {
+        let _ = enc.set_exif_metadata(e);
+    }
+    if let Some(i) = icc {
+        let _ = enc.set_icc_profile(i);
+    }
+    let (w, h) = out.dimensions();
+    enc.write_image(out.as_raw(), w, h, image::ExtendedColorType::Rgb8).map_err(|e| e.to_string())
 }
 
 fn copy_work(items: &[(String, Option<PathBuf>, bool)]) -> Result<(), String> {
