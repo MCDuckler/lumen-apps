@@ -7,6 +7,11 @@
 //! [0, 1] — the film print with the rest of the recipe (tone, colour, geometry) applied, as
 //! `pipeline.render_array` returns it (no output sharpening, overlays or resize).
 //! Exit 2: bad input; 3: the recipe has no film or names an unknown stock.
+//!
+//! A crop of a larger frame (the denoise loupe): `p3k-film W H AUTO_EV FRAME_LONG` renders with
+//! the exposure metered on the whole frame and grain, halation and blur sized for a frame whose
+//! long side is FRAME_LONG px. `p3k-film --meter W H` reads only the pixels and prints the
+//! frame's auto exposure (EV) as text.
 
 use p3k_render::film::{auto_exposure_ev, render_recipe, FilmPipeline, LinearImage};
 use p3k_render::Recipe;
@@ -18,20 +23,29 @@ fn fail(code: i32, msg: &str) -> ! {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let mut args: Vec<String> = std::env::args().collect();
+    let meter = args.get(1).is_some_and(|a| a == "--meter");
+    if meter {
+        args.remove(1);
+    }
+    let auto_override = args.get(3).and_then(|s| s.parse::<f64>().ok());
+    let frame_long = args.get(4).and_then(|s| s.parse::<f32>().ok()).filter(|v| *v > 0.0);
     let (w, h) = match (args.get(1).and_then(|s| s.parse::<usize>().ok()), args.get(2).and_then(|s| s.parse::<usize>().ok())) {
         (Some(w), Some(h)) if w > 0 && h > 0 && w * h <= 200_000_000 => (w, h),
         _ => fail(2, "usage: p3k-film WIDTH HEIGHT  (recipe JSON line + f32 pixels on stdin)"),
     };
     let mut input = BufReader::with_capacity(1 << 20, std::io::stdin().lock());
-    let mut line = String::new();
-    if input.read_line(&mut line).is_err() {
-        fail(2, "no recipe line");
-    }
-    let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap_or_else(|e| fail(2, &format!("recipe: {e}")));
-    let recipe = Recipe::from_json(&v);
-    if recipe.film.is_none() {
-        fail(3, "the recipe has no film");
+    let mut recipe = Recipe::default();
+    if !meter {
+        let mut line = String::new();
+        if input.read_line(&mut line).is_err() {
+            fail(2, "no recipe line");
+        }
+        let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap_or_else(|e| fail(2, &format!("recipe: {e}")));
+        recipe = Recipe::from_json(&v);
+        if recipe.film.is_none() {
+            fail(3, "the recipe has no film");
+        }
     }
     let mut bytes = vec![0u8; w * h * 12];
     if input.read_exact(&mut bytes).is_err() {
@@ -44,7 +58,15 @@ fn main() {
     }
     drop(bytes);
     let lin = LinearImage { w, h, px };
-    let auto_ev = auto_exposure_ev(&lin.px, w, h);
+    if meter {
+        println!("{}", auto_exposure_ev(&lin.px, w, h));
+        return;
+    }
+    let auto_ev = auto_override.unwrap_or_else(|| auto_exposure_ev(&lin.px, w, h));
+    // a crop: the film's µm scale of the whole frame
+    if let (Some(fl), Some(f)) = (frame_long, recipe.film.as_mut()) {
+        f.format_mm *= w.max(h) as f32 / fl;
+    }
     let mut pipe = FilmPipeline::default();
     let Some(out) = render_recipe(&lin, 0, &recipe, auto_ev, &mut pipe) else { fail(3, "unknown film stock or paper") };
     drop(lin);
