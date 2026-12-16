@@ -493,6 +493,12 @@ pub struct Editor {
     again: bool,
     want_le: usize,
     pub compare: bool,
+    /// Before/after split: the divider's place across the photo (None: off), and a drag
+    /// in progress (window x of the photo's left edge, its width).
+    pub split: Option<f32>,
+    pub split_drag: Option<(f32, f32)>,
+    /// Where the divider was drawn (stage x of the divider, photo left, photo width).
+    pub split_at: std::cell::Cell<Option<(f32, f32, f32)>>,
     pub error: Option<String>,
     drag: Option<Drag>,
     bypass: HashSet<Group>,
@@ -561,6 +567,9 @@ impl Editor {
             again: false,
             want_le: 0,
             compare: false,
+            split: None,
+            split_drag: None,
+            split_at: Default::default(),
             error: None,
             drag: None,
             bypass: HashSet::new(),
@@ -648,6 +657,11 @@ impl Editor {
     /// The preset this photo still looks like exactly.
     pub fn linked_preset(&self) -> Option<i64> {
         self.preset.as_ref().filter(|(_, r)| *r == self.effective()).map(|p| p.0)
+    }
+
+    /// The original, for the split view.
+    pub fn before_img(&self) -> Option<Arc<RenderImage>> {
+        self.before.as_ref().map(|r| r.img.clone())
     }
 
     /// The image to show now and its pixel size.
@@ -876,6 +890,16 @@ impl Photos {
     pub fn toggle_compare(&mut self, cx: &mut Context<Self>) {
         if let Some(e) = self.editor.as_mut() {
             e.compare = !e.compare;
+            e.split = None;
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_split(&mut self, cx: &mut Context<Self>) {
+        if let Some(e) = self.editor.as_mut() {
+            e.split = if e.split.is_some() { None } else { Some(0.5) };
+            e.compare = false;
+            e.split_drag = None;
             cx.notify();
         }
     }
@@ -1359,6 +1383,7 @@ impl Photos {
         let e = self.editor.as_ref();
         let (can_undo, can_redo) = e.map(|e| (!e.undo.is_empty(), !e.redo.is_empty())).unwrap_or_default();
         let compare = e.is_some_and(|e| e.compare);
+        let split = e.is_some_and(|e| e.split.is_some());
         let changed = e.is_some_and(|e| e.opened.clone().unwrap_or_default() != e.recipe);
         let edited = e.is_some_and(|e| !e.recipe.is_identity());
         let name = e.and_then(|e| self.lib.get(&e.id)).map(|i| i.filename.clone()).unwrap_or_default();
@@ -1398,11 +1423,17 @@ impl Photos {
                 ),
             )
             .child(
-                capsule("e-compare").child(
-                    text_button("e-compare-btn", "Before", compare, edited)
-                        .tooltip(tip("Show the original (\\)"))
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_compare(cx))),
-                ),
+                capsule("e-compare")
+                    .child(
+                        text_button("e-compare-btn", "Before", compare, edited)
+                            .tooltip(tip("Show the original (\\)"))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_compare(cx))),
+                    )
+                    .child(
+                        text_button("e-split-btn", "Split", split, edited)
+                            .tooltip(tip("Before and after side by side, drag the divider (Shift+M)"))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
+                    ),
             )
             .child(
                 capsule("e-history")

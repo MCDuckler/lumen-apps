@@ -62,6 +62,7 @@ pub static COMMANDS: &[Cmd] = &[
     cmd!(ConvertLutsToFilm, "Convert LUT Looks to Film…", "Photo", []),
     cmd!(UndoFilmConversion, "Undo Film Conversion…", "Photo", []),
     cmd!(CompareEdit, "Show Original While Editing", "Photo", ["m", "\\"]),
+    cmd!(SplitEdit, "Before/After Split", "Photo", ["shift-m"]),
     cmd!(EditInWeb, "Edit in Photoshopper Web", "Photo", []),
     cmd!(Favorite, "Favourite", "Photo", ["."]),
     cmd!(Rate1, "Rate ★", "Photo", ["1"]),

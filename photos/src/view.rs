@@ -626,6 +626,7 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_toggle_info))
             .on_action(cx.listener(Self::on_edit))
             .on_action(cx.listener(Self::on_compare_edit))
+            .on_action(cx.listener(Self::on_split_edit))
             .on_action(cx.listener(Self::on_crop_mode))
             .on_action(cx.listener(Self::on_looks_mode))
             .on_action(cx.listener(Self::on_convert_luts))

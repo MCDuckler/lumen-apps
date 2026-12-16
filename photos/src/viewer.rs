@@ -516,6 +516,16 @@ impl Photos {
 
     fn on_stage_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let at = self.local(ev.position);
+        // the split view's divider: drag it, not the photo
+        if let Some(e) = self.editor.as_mut().filter(|e| e.split.is_some()) {
+            if let Some((dx, left, w)) = e.split_at.get() {
+                if (at.0 - dx).abs() <= 14.0 {
+                    e.split_drag = Some((f32::from(ev.position.x) - (at.0 - left), w));
+                    cx.notify();
+                    return;
+                }
+            }
+        }
         if ev.click_count >= 2 {
             self.viewer_toggle_zoom(Some(at), window, cx);
             return;
@@ -526,6 +536,17 @@ impl Photos {
     }
 
     fn on_stage_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(e) = self.editor.as_mut() {
+            if let Some((origin, w)) = e.split_drag {
+                if ev.pressed_button != Some(MouseButton::Left) {
+                    e.split_drag = None;
+                } else {
+                    e.split = Some(((f32::from(ev.position.x) - origin) / w.max(1.0)).clamp(0.0, 1.0));
+                }
+                cx.notify();
+                return;
+            }
+        }
         let at = self.local(ev.position);
         let Some(v) = self.viewer.as_mut() else { return };
         let was_idle = v.moved_at.elapsed() > IDLE;
@@ -555,6 +576,11 @@ impl Photos {
     }
 
     fn on_stage_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(e) = self.editor.as_mut().filter(|e| e.split_drag.is_some()) {
+            e.split_drag = None;
+            cx.notify();
+            return;
+        }
         let Some(v) = self.viewer.as_mut() else { return };
         let drag = v.drag.take();
         let swipe = std::mem::take(&mut v.swipe);
@@ -655,6 +681,12 @@ impl Photos {
                 framed(self, &mut layers, &id, main_img, Rect { x: rect.x + dir * w * (1.0 - e), ..rect }, fit.w);
             }
             None => framed(self, &mut layers, &id, main_img, rect, fit.w),
+        }
+
+        if editing && slide.is_none() && !self.cropping() {
+            if let Some((s, before)) = self.editor.as_ref().and_then(|e| e.split.zip(e.before_img())) {
+                self.split_layers(&mut layers, before, s, rect, area, cx);
+            }
         }
 
         // what the photo is still waiting for: a pill over its corner
@@ -1189,6 +1221,92 @@ impl Photos {
                 .children(tiles)
                 .into_any_element(),
         )
+    }
+}
+
+impl Photos {
+    /// The original over the left part of the photo, a divider to drag, and labels.
+    fn split_layers(&mut self, layers: &mut Vec<AnyElement>, before: Arc<RenderImage>, s: f32, rect: Rect, area: Rect, cx: &mut Context<Self>) {
+        let dx = rect.x + rect.w * s;
+        if let Some(e) = self.editor.as_ref() {
+            e.split_at.set(Some((dx, rect.x, rect.w)));
+        }
+        let top = rect.y.max(area.y);
+        let bottom = (rect.y + rect.h).min(area.y + area.h);
+        layers.push(
+            div()
+                .absolute()
+                .left(px(rect.x))
+                .top(px(rect.y))
+                .w(px((dx - rect.x).max(0.0)))
+                .h(px(rect.h))
+                .overflow_hidden()
+                .child(div().absolute().left_0().top_0().w(px(rect.w)).h(px(rect.h)).child(img_el(before)))
+                .into_any_element(),
+        );
+        let pill = |t: &'static str| {
+            div().px(px(8.)).h(px(20.)).flex().items_center().rounded_full().bg(rgba(0x000000a0)).text_size(px(11.)).text_color(rgb(0xffffff)).child(t)
+        };
+        layers.push(div().absolute().left(px((dx - 70.0).max(area.x + 6.0))).top(px(top + 10.0)).child(pill("Before")).into_any_element());
+        layers.push(div().absolute().left(px((dx + 10.0).min(area.x + area.w - 60.0))).top(px(top + 10.0)).child(pill("After")).into_any_element());
+        let grab = 24.0;
+        layers.push(
+            div()
+                .id("split-divider")
+                .absolute()
+                .left(px(dx - grab / 2.0))
+                .top(px(top))
+                .w(px(grab))
+                .h(px((bottom - top).max(0.0)))
+                .cursor(gpui::CursorStyle::ResizeLeftRight)
+                .flex()
+                .justify_center()
+                .items_center()
+                .child(div().absolute().left(px(grab / 2.0 - 1.0)).top_0().bottom_0().w(px(2.)).bg(rgb(0xffffff)))
+                .child(div().size(px(22.)).rounded_full().bg(rgb(0xffffff)).shadow_md().flex().items_center().justify_center().text_size(px(11.)).text_color(rgb(0x202020)).child("⇆"))
+                .into_any_element(),
+        );
+        if self.editor.as_ref().is_some_and(|e| e.split_drag.is_some()) {
+            let entity = cx.entity();
+            layers.push(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |_, _, window: &mut Window, _| {
+                        let e = entity.clone();
+                        window.on_mouse_event(move |ev: &gpui::MouseMoveEvent, phase, _, cx| {
+                            if phase != gpui::DispatchPhase::Capture {
+                                return;
+                            }
+                            e.update(cx, |t, cx| {
+                                let Some(ed) = t.editor.as_mut() else { return };
+                                let Some((origin, w)) = ed.split_drag else { return };
+                                if ev.pressed_button != Some(MouseButton::Left) {
+                                    ed.split_drag = None;
+                                } else {
+                                    ed.split = Some(((f32::from(ev.position.x) - origin) / w.max(1.0)).clamp(0.0, 1.0));
+                                }
+                                cx.notify();
+                            });
+                        });
+                        let e = entity.clone();
+                        window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, _, cx| {
+                            if phase != gpui::DispatchPhase::Capture {
+                                return;
+                            }
+                            e.update(cx, |t, cx| {
+                                if let Some(ed) = t.editor.as_mut() {
+                                    ed.split_drag = None;
+                                }
+                                cx.notify();
+                            });
+                        });
+                    },
+                )
+                .absolute()
+                .size_full()
+                .into_any_element(),
+            );
+        }
     }
 }
 
