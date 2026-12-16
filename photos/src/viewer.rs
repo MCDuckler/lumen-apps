@@ -1072,6 +1072,25 @@ impl Photos {
         if !ex.is_empty() {
             body.push(row("Exposure", ex).into_any_element());
         }
+        if !it.is_video() {
+            let film = it.film.as_deref().map(|f| p3k_render::film::label(f).to_string()).unwrap_or_else(|| "None".into());
+            body.push(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(px(8.))
+                    .child(row("Film Simulation", film))
+                    .child(div().flex_1())
+                    .child(lumen_ui::controls::button("v-film", None, "Change…").on_click(cx.listener(|this, ev: &gpui::ClickEvent, w, cx| {
+                        let items = match this.film_menu(true) {
+                            lumen_ui::menu::Item::Submenu { items, .. } => items,
+                            m => vec![m],
+                        };
+                        lumen_ui::menu::open(w, ev.position(), items, cx);
+                    })))
+                    .into_any_element(),
+            );
+        }
         let mut size = String::new();
         if let (Some(w), Some(h)) = (it.w, it.h) {
             size = format!("{w} × {h} · {:.1} MP", (w as f64 * h as f64) / 1e6);
