@@ -46,7 +46,7 @@ actions!(
         SheetCancel, RotateLeft, RotateRight, CopyAdjustments, PasteAdjustments, Cull, ToggleStrip, ToggleUnrated,
         ExportPhotos, CopyPhotos, SetWallpaper, OpenDefault, PublishAlbum, CopyGalleryLink, OpenGallery, SyncGallery,
         GalleryQr, Unpublish, Search, Keywords, ToggleRatings, ToggleSidebar, ShowShortcuts, GoBack, GoForward,
-        ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, SplitEdit, EditInWeb, CropMode, LooksMode, ConvertLutsToFilm, UndoFilmConversion, AdjustDates, ToggleStacks, CycleFrame, ShowActivity, ComparePhotos, KeepOnlyInBurst,
+        ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, SplitEdit, EditInWeb, CropMode, LooksMode, ConvertLutsToFilm, UndoFilmConversion, AdjustDates, ToggleStacks, CycleFrame, ShowActivity, ComparePhotos, ShowSimilar, KeepOnlyInBurst,
         PresetApply, PresetUpdate, PresetApplyLinked, PresetRename, PresetDelete
     ]
 );
@@ -1518,6 +1518,30 @@ impl Photos {
     fn on_toggle_ratings(&mut self, _: &ToggleRatings, _: &mut Window, cx: &mut Context<Self>) {
         self.show_ratings = !self.show_ratings;
         self.remember();
+        cx.notify();
+    }
+    /// The photo shown, or the one selected: a filter for what was taken around it.
+    fn on_show_similar(&mut self, _: &ShowSimilar, _: &mut Window, cx: &mut Context<Self>) {
+        let id = match &self.viewer {
+            Some(v) => Some(v.id.clone()),
+            None => {
+                let ids = self.selected_ids();
+                if ids.len() == 1 { ids.into_iter().next() } else { self.cursor.and_then(|c| self.item_at(c)).map(|i| i.id.clone()) }
+            }
+        };
+        let Some(it) = id.and_then(|id| self.lib.get(&id)) else {
+            self.toast("Select one photo to show similar ones", false, cx);
+            return;
+        };
+        self.filter.similar = Some(browse::Similar::of(it));
+        let id = it.id.clone();
+        if self.viewer.is_some() {
+            self.close_viewer(cx);
+        }
+        self.sel = HashSet::from([id]);
+        self.cursor = None;
+        self.view_dirty = true;
+        self.scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
         cx.notify();
     }
     fn on_compare_photos(&mut self, _: &ComparePhotos, _: &mut Window, cx: &mut Context<Self>) {

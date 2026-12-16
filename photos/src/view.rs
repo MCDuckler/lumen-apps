@@ -649,6 +649,7 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_cycle_frame))
             .on_action(cx.listener(Self::on_show_activity))
             .on_action(cx.listener(Self::on_compare_photos))
+            .on_action(cx.listener(Self::on_show_similar))
             .on_action(cx.listener(Self::on_batch_film))
             .on_action(cx.listener(Self::on_invert_selection))
             .on_action(cx.listener(Self::on_select_edited))

@@ -60,6 +60,72 @@ pub struct Filter {
     pub favorites: bool,
     /// "*any" = any film, "*none" = no film, else a stock.
     pub film: Option<String>,
+    /// Photos taken around the same time or place as one photo.
+    pub similar: Option<Similar>,
+}
+
+/// "Show Similar": the burst, the minutes around it, and the same spot that day.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Similar {
+    pub id: String,
+    pub name: String,
+    t: Option<i64>,
+    day: String,
+    gps: Option<[f64; 2]>,
+}
+
+/// Within this many seconds of the photo.
+const SIMILAR_S: i64 = 10 * 60;
+/// Within this many metres, the same day.
+const SIMILAR_M: f64 = 150.0;
+
+impl Similar {
+    pub fn of(it: &Item) -> Similar {
+        Similar { id: it.id.clone(), name: it.filename.clone(), t: seconds(it.capture_dt.as_deref()), day: it.day_key().to_string(), gps: it.gps }
+    }
+
+    fn admits(&self, it: &Item) -> bool {
+        if it.id == self.id {
+            return true;
+        }
+        if let (Some(a), Some(b)) = (self.t, seconds(it.capture_dt.as_deref())) {
+            if (a - b).abs() <= SIMILAR_S {
+                return true;
+            }
+        }
+        match (self.gps, it.gps) {
+            (Some(a), Some(b)) => it.day_key() == self.day && metres(a, b) <= SIMILAR_M,
+            _ => false,
+        }
+    }
+}
+
+/// "2026:02:23 19:08:13" / "2026-02-23T19:08:13…" → seconds since 1970 (no time zone: only
+/// differences matter).
+pub fn seconds(dt: Option<&str>) -> Option<i64> {
+    let n: Vec<i64> = dt?.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).take(6).map(|s| s.parse().unwrap_or(0)).collect();
+    if n.len() < 3 {
+        return None;
+    }
+    let (y, m, d) = (n[0], n[1], n[2]);
+    // days from civil (Howard Hinnant)
+    let y2 = if m <= 2 { y - 1 } else { y };
+    let era = y2.div_euclid(400);
+    let yoe = y2 - era * 400;
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    let g = |i: usize| n.get(i).copied().unwrap_or(0);
+    Some(days * 86400 + g(3) * 3600 + g(4) * 60 + g(5))
+}
+
+fn metres(a: [f64; 2], b: [f64; 2]) -> f64 {
+    let r = 6_371_000.0;
+    let (la1, la2) = (a[0].to_radians(), b[0].to_radians());
+    let dla = la2 - la1;
+    let dlo = (b[1] - a[1]).to_radians();
+    let h = (dla / 2.0).sin().powi(2) + la1.cos() * la2.cos() * (dlo / 2.0).sin().powi(2);
+    2.0 * r * h.sqrt().asin()
 }
 
 impl Filter {
@@ -86,6 +152,7 @@ impl Filter {
                 Some("*none") => it.film.is_none(),
                 Some(s) => it.film.as_deref() == Some(s),
             }
+            && self.similar.as_ref().is_none_or(|s| s.admits(it))
     }
 
     /// The chips: (label, which part to clear).
@@ -126,6 +193,9 @@ impl Filter {
             Some("*none") => out.push(("No Film".into(), Part::Film)),
             Some(s) => out.push((p3k_render::film::label(s).to_string(), Part::Film)),
         }
+        if let Some(s) = &self.similar {
+            out.push((format!("Similar to {}", s.name), Part::Similar));
+        }
         out
     }
 
@@ -139,6 +209,7 @@ impl Filter {
             Part::Lens => self.lens = None,
             Part::Favorites => self.favorites = false,
             Part::Film => self.film = None,
+            Part::Similar => self.similar = None,
         }
     }
 }
@@ -153,6 +224,7 @@ pub enum Part {
     Lens,
     Favorites,
     Film,
+    Similar,
 }
 
 /// "SONY ILCE-7M3" → "Sony α7 III" style names for the cameras this library has; others as-is.
@@ -474,4 +546,25 @@ mod tests {
         assert!(f(None, true).admits(&b) && !f(None, true).admits(&a));
     }
 
+
+    #[test]
+    fn similar_is_the_minutes_and_the_spot() {
+        let mk = |id: &str, dt: &str, gps: Option<[f64; 2]>| {
+            let mut it = item(id, 0, false, id);
+            it.capture_dt = Some(dt.into());
+            it.gps = gps;
+            it
+        };
+        let at = [31.10, -7.90];
+        let me = mk("a", "2026:02:23 19:08:13", Some(at));
+        let f = Filter { similar: Some(Similar::of(&me)), ..Default::default() };
+        assert!(f.admits(&me));
+        assert!(f.admits(&mk("burst", "2026-02-23T19:08:14", None)));
+        assert!(f.admits(&mk("minutes", "2026:02:23 19:17:00", None)));
+        assert!(!f.admits(&mk("later", "2026:02:23 19:30:00", None)));
+        assert!(f.admits(&mk("spot", "2026:02:23 23:00:00", Some([31.1005, -7.9004]))));
+        assert!(!f.admits(&mk("next day", "2026:02:24 19:08:13", Some(at))));
+        assert!(!f.admits(&mk("far", "2026:02:23 22:00:00", Some([31.2, -7.9]))));
+        assert_eq!(seconds(Some("1970:01:02 00:00:01")), Some(86401));
+    }
 }

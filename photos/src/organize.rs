@@ -723,6 +723,7 @@ impl Photos {
         let mut items = vec![
             item(Open).enabled(n == 1),
             item(ToggleInfo).enabled(n == 1),
+            item(crate::ShowSimilar).enabled(n == 1),
             item_as("Edit", EditPhoto).enabled(n == 1 && editable),
             MenuItem::Separator,
         ];
