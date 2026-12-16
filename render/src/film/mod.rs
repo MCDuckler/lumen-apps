@@ -1074,10 +1074,17 @@ pub const TABLE: usize = 41;
 /// `auto_ev` is the frame's meter reading ([`auto_exposure_ev`] on the full base). None when
 /// the recipe has no film or names an unknown stock.
 pub fn render_recipe(lin: &LinearImage, input_id: u64, r: &crate::Recipe, auto_ev: f64, pipe: &mut FilmPipeline) -> Option<crate::Image> {
+    let print = print_stage(lin, input_id, r, auto_ev, pipe)?;
+    Some(crate::render(&print, &print_recipe(r), None))
+}
+
+/// Only the film stage of [`render_recipe`]: the print (sRGB-encoded, the input's size and
+/// orientation), before [`print_recipe`] runs on it. `render_recipe` = this, then
+/// `crate::render(print, print_recipe(r))`.
+pub fn print_stage(lin: &LinearImage, input_id: u64, r: &crate::Recipe, auto_ev: f64, pipe: &mut FilmPipeline) -> Option<crate::Image> {
     let s = settings_for(r, auto_ev)?;
     let out = pipe.render(input_id, &lin.px, lin.w, lin.h, &s, Some(TABLE))?;
-    let print = crate::Image { w: lin.w, h: lin.h, px: out };
-    Some(crate::render(&print, &print_recipe(r), None))
+    Some(crate::Image { w: lin.w, h: lin.h, px: out })
 }
 
 /// The negative stocks, in the order the editor offers them, with display names.

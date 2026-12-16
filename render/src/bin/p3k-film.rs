@@ -12,8 +12,12 @@
 //! the exposure metered on the whole frame and grain, halation and blur sized for a frame whose
 //! long side is FRAME_LONG px. `p3k-film --meter W H` reads only the pixels and prints the
 //! frame's auto exposure (EV) as text.
+//!
+//! `p3k-film --print W H` stops after the film stage: the print as sRGB-encoded RGB at the
+//! input's size, before the rest of the recipe (tone, colour, geometry). A client that runs
+//! those sliders itself (the iOS editor's Metal preview) edits on top of it live.
 
-use p3k_render::film::{auto_exposure_ev, render_recipe, FilmPipeline, LinearImage};
+use p3k_render::film::{auto_exposure_ev, print_stage, render_recipe, FilmPipeline, LinearImage};
 use p3k_render::Recipe;
 use std::io::{BufRead, BufReader, Read, Write};
 
@@ -26,6 +30,10 @@ fn main() {
     let mut args: Vec<String> = std::env::args().collect();
     let meter = args.get(1).is_some_and(|a| a == "--meter");
     if meter {
+        args.remove(1);
+    }
+    let print_only = args.get(1).is_some_and(|a| a == "--print");
+    if print_only {
         args.remove(1);
     }
     let auto_override = args.get(3).and_then(|s| s.parse::<f64>().ok());
@@ -68,7 +76,12 @@ fn main() {
         f.format_mm *= w.max(h) as f32 / fl;
     }
     let mut pipe = FilmPipeline::default();
-    let Some(out) = render_recipe(&lin, 0, &recipe, auto_ev, &mut pipe) else { fail(3, "unknown film stock or paper") };
+    let rendered = if print_only {
+        print_stage(&lin, 0, &recipe, auto_ev, &mut pipe)
+    } else {
+        render_recipe(&lin, 0, &recipe, auto_ev, &mut pipe)
+    };
+    let Some(out) = rendered else { fail(3, "unknown film stock or paper") };
     drop(lin);
     drop(pipe);
     let mut buf = Vec::with_capacity(8 + out.px.len() * 12);
