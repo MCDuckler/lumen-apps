@@ -109,6 +109,11 @@ pub enum Sheet {
     PresetApplyLinked { preset: i64, count: usize },
     /// Adjust Date & Time: `first`/`last` = the earliest and latest capture dates.
     AdjustDates { ids: Vec<String>, first: chrono::NaiveDateTime, last: chrono::NaiveDateTime, adjusted: Vec<String>, input: Entity<TextInput>, _sub: Subscription },
+    /// Convert LUT Looks to Film: the server's count (None: still counting), the stock, and
+    /// whether exposure resets.
+    FilmConvert { plan: Option<serde_json::Value>, stock: String, reset_exposure: bool },
+    /// Undo Film Conversion (the backup it restores).
+    FilmRevert { backup: String },
 }
 
 #[derive(Default)]
@@ -590,6 +595,15 @@ impl Photos {
                 self.finish_preset_name(preset, name, cx);
             }
             Sheet::PresetApplyLinked { preset, .. } => self.finish_apply_linked(preset, cx),
+            Sheet::FilmConvert { plan, stock, reset_exposure } => {
+                if plan.is_none() {
+                    // still counting: keep the sheet
+                    self.org.sheet = Some(Sheet::FilmConvert { plan, stock, reset_exposure });
+                    return;
+                }
+                self.finish_film_convert(stock, reset_exposure, cx);
+            }
+            Sheet::FilmRevert { .. } => self.finish_film_revert(cx),
             Sheet::AdjustDates { ids, first, input, .. } => {
                 let text = input.read(cx).text().to_string();
                 self.finish_adjust_dates(ids, first, &text, cx);
@@ -858,6 +872,20 @@ impl Photos {
                 false,
             ),
             Sheet::AdjustDates { ids, first, last, adjusted, input, .. } => self.adjust_dates_body(ids, *first, *last, adjusted, input, cx),
+            Sheet::FilmConvert { plan, stock, reset_exposure } => self.film_convert_body(plan, stock, *reset_exposure, window, cx),
+            Sheet::FilmRevert { backup } => (
+                "Undo Film Conversion?".into(),
+                div()
+                    .w(px(400.))
+                    .text_size(px(13.))
+                    .text_color(rgb(pal().text_dim))
+                    .child(format!(
+                        "Every photo and preset the conversion changed gets its recipe back exactly as it was (LUT, exposure, preset links), and the galleries sync on their own again. Edits made to those photos since are lost. Backup: {backup}"
+                    ))
+                    .into_any_element(),
+                "Undo Conversion",
+                true,
+            ),
             Sheet::PresetApplyLinked { count, .. } => (
                 format!("Update {count} {}?", if *count == 1 { "Photo" } else { "Photos" }),
                 div()

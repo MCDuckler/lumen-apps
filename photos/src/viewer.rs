@@ -621,6 +621,46 @@ impl Photos {
             None => layers.push(place(main_img, rect)),
         }
 
+        // what the photo is still waiting for: a pill over its corner
+        let waiting: Option<&'static str> = if closing.is_some() || t_open < 1.0 {
+            None
+        } else if editing {
+            let e = self.editor.as_ref();
+            if e.is_some_and(|e| e.in_flight()) {
+                window.request_animation_frame();
+            }
+            e.and_then(|e| e.waiting_for())
+        } else {
+            let fresh = self.previews.map.get(&id).is_some_and(|p| p.stamp == item.edited_at);
+            let failed = self.previews.failed.get(&id) == Some(&item.edited_at);
+            (!fresh && !failed).then_some(if item.edited_at.is_some() { "Rendering edit…" } else { "Loading…" })
+        };
+        if let Some(what) = waiting {
+            layers.push(
+                div()
+                    .absolute()
+                    .left(px(area.x + area.w - 190.0))
+                    .top(px(area.y + 10.0))
+                    .w(px(180.0))
+                    .flex()
+                    .justify_end()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .px(px(10.))
+                            .h(px(26.))
+                            .rounded_full()
+                            .bg(rgba(0x000000a0))
+                            .text_size(px(11.))
+                            .text_color(rgb(0xffffff))
+                            .child(lumen_ui::controls::spinner(12., 0xffffff, window))
+                            .child(what),
+                    )
+                    .into_any_element(),
+            );
+        }
         let entity_bg = rgb(VIEWER_BG);
         let side = self.viewport.get().x;
         let controls_hidden = idle && closing.is_none() && !editing && !self.viewer.as_ref().is_some_and(|v| v.cull);

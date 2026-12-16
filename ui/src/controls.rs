@@ -503,3 +503,41 @@ pub fn popup_button(id: impl Into<SharedString>, label: impl Into<SharedString>)
         .child(div().text_size(px(13.)).text_color(rgb(pal().text)).child(label))
         .child(symbol("go-down", 12., pal().text_dim))
 }
+
+/// An activity spinner: 8 dots round a circle, the bright one going round (~1 turn/s).
+/// Animates from the clock and asks for the next frame, so it only costs while it's shown.
+pub fn spinner(size: f32, color: u32, window: &Window) -> AnyElement {
+    window.request_animation_frame();
+    spinner_frame(size, color)
+}
+
+/// [`spinner`] as it is now, without asking for the next frame (the caller does, once, for
+/// many spinners).
+pub fn spinner_frame(size: f32, color: u32) -> AnyElement {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    static T0: OnceLock<Instant> = OnceLock::new();
+    let phase = T0.get_or_init(Instant::now).elapsed().as_secs_f32() % 1.0;
+    let dot = (size * 0.2).max(2.0);
+    let r = (size - dot) / 2.0;
+    div()
+        .relative()
+        .size(px(size))
+        .flex_none()
+        .children((0..8).map(|i| {
+            let a = i as f32 / 8.0;
+            let ang = a * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            // brightness falls off behind the leading dot
+            let lag = (phase - a).rem_euclid(1.0);
+            let alpha = 0.18 + 0.82 * (1.0 - lag).powi(3);
+            div()
+                .absolute()
+                .left(px(r + r * ang.cos()))
+                .top(px(r + r * ang.sin()))
+                .size(px(dot))
+                .rounded_full()
+                .bg(rgb(color))
+                .opacity(alpha)
+        }))
+        .into_any_element()
+}

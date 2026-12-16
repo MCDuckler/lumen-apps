@@ -45,6 +45,8 @@ struct Slot {
     /// Frame it was last drawn in.
     last: u64,
     failed: bool,
+    /// When the current request went out.
+    asked: Option<std::time::Instant>,
 }
 
 #[derive(Default)]
@@ -119,16 +121,30 @@ impl Thumbs {
         let stamp = it.edited_at;
         self.seen.insert(it.id.clone());
         let frame = self.frame;
-        let slot = self.slots.entry(it.id.clone()).or_insert(Slot { img: None, stamp, px: 0, bytes: 0, pending: false, last: frame, failed: false });
+        let slot = self.slots.entry(it.id.clone()).or_insert(Slot { img: None, stamp, px: 0, bytes: 0, pending: false, last: frame, failed: false, asked: None });
         slot.last = frame;
         let fresh = slot.img.is_some() && slot.stamp == stamp;
         let sharp = slot.px >= px;
         if (!fresh || !sharp) && !slot.pending && !(slot.failed && slot.stamp == stamp) {
             slot.pending = true;
+            slot.asked = Some(std::time::Instant::now());
             let req = Req { id: it.id.clone(), edited: it.has_edit, stamp, px };
             self.shared.q.lock().unwrap().stack.push(req);
         }
         slot.img.clone()
+    }
+
+    /// Some tile drawn this frame is waiting for its image.
+    pub fn pending_visible(&self) -> bool {
+        self.slots.values().any(|s| s.pending && s.last == self.frame)
+    }
+
+    /// The tile shows no image, or an outdated one (an edit changed), and the new one has been
+    /// on its way for a moment: worth a loading badge.
+    pub fn waiting(&self, it: &Item) -> bool {
+        self.slots.get(&it.id).is_some_and(|s| {
+            s.pending && (s.img.is_none() || s.stamp != it.edited_at) && s.asked.is_some_and(|t| t.elapsed().as_millis() > 400)
+        })
     }
 
     /// A worker's result. Returns the image it replaced (to drop from the atlas).

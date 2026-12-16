@@ -220,6 +220,20 @@ pub static FILM_FIELDS: &[FilmField] = &[
     FilmField { label: "Halation", min: 0.0, max: 4.0, def: 1.0, show: |v| ((v * 100.0).round() as i32).to_string(), get: |f| f.halation, set: |f, v| f.halation = (v * 100.0).round() / 100.0 },
     FilmField { label: "Grain", min: 0.0, max: 2.0, def: 1.0, show: |v| ((v * 100.0).round() as i32).to_string(), get: |f| f.grain, set: |f, v| f.grain = (v * 100.0).round() / 100.0 },
     FilmField { label: "Grain Size", min: 0.5, max: 3.0, def: 1.0, show: |v| format!("{v:.2}×"), get: |f| f.grain_size, set: |f, v| f.grain_size = (v * 100.0).round() / 100.0 },
+    // shown while a bloom filter is on (FILM_BLOOM_FIELDS)
+    FilmField { label: "Bloom Strength", min: 0.0, max: 1.0, def: 0.5, show: |v| ((v * 100.0).round() as i32).to_string(), get: |f| f.diffusion_amount, set: |f, v| f.diffusion_amount = (v * 100.0).round() / 100.0 },
+    FilmField { label: "Bloom Size", min: 0.25, max: 4.0, def: 1.0, show: |v| format!("{v:.2}×"), get: |f| f.diffusion_size, set: |f, v| f.diffusion_size = (v * 100.0).round() / 100.0 },
+];
+
+/// FILM_FIELDS indices of the bloom filter's own sliders.
+pub const FILM_BLOOM_FIELDS: std::ops::Range<usize> = 9..11;
+
+/// The bloom (diffusion) filters: recipe value, name, what it does.
+pub const BLOOM_FILTERS: &[(&str, &str, &str)] = &[
+    ("", "Off", "No filter"),
+    ("promist", "Pro-Mist", "Soft glow around lights, slightly lifted blacks"),
+    ("black_promist", "Black Pro-Mist", "Glow around highlights only; blacks stay deep"),
+    ("glimmer", "Glimmerglass", "A tight sparkle around the brightest points"),
 ];
 
 /// The 8 hue bands of Colour Mix and the B&W mixer (the server's order).
@@ -503,6 +517,8 @@ pub struct Editor {
     film_work: Option<Arc<LinearImage>>,
     film_pipe: Arc<Mutex<FilmPipeline>>,
     film_loading: bool,
+    /// When the render in flight started (the loading pill shows after a moment).
+    busy_since: Option<Instant>,
 }
 
 /// The film simulation's input: `/base_linear` and the frame's meter reading.
@@ -563,7 +579,34 @@ impl Editor {
             film_work: None,
             film_pipe: Arc::new(Mutex::new(FilmPipeline::default())),
             film_loading: false,
+            busy_since: None,
         }
+    }
+
+    /// What the editor is waiting for, if anything worth showing (None: up to date).
+    pub fn waiting_for(&self) -> Option<&'static str> {
+        if self.error.is_some() {
+            return None;
+        }
+        if self.base.is_none() {
+            return Some("Loading photo…");
+        }
+        let film = self.recipe.film.is_some() || matches!(self.hover, Some(crate::looks::Hover::Film(_)));
+        if film && self.film_base.is_none() {
+            return Some("Loading film data…");
+        }
+        if self.recipe.lut.as_ref().is_some_and(|l| self.lut_loading.contains(&l.name)) {
+            return Some("Loading look…");
+        }
+        if self.busy && self.busy_since.is_some_and(|t| t.elapsed() > Duration::from_millis(250)) {
+            return Some(if film { "Developing film…" } else { "Applying…" });
+        }
+        None
+    }
+
+    /// Something in flight (the caller keeps frames coming so the pill appears on time).
+    pub fn in_flight(&self) -> bool {
+        self.busy || self.base.is_none() || self.film_loading
     }
 
     /// What gets rendered and saved: the recipe without the bypassed groups.
@@ -1033,6 +1076,7 @@ impl Photos {
             e.want_le = 1536;
         }
         e.busy = true;
+        e.busy_since = Some(Instant::now());
         e.again = false;
         let (id, le, work) = (e.id.clone(), e.want_le, e.work.clone());
         let need_before = e.before.is_none();
@@ -1058,6 +1102,7 @@ impl Photos {
                     return;
                 };
                 e.busy = false;
+                e.busy_since = None;
                 e.work = Some(work);
                 if film_work.is_some() {
                     e.film_work = film_work;

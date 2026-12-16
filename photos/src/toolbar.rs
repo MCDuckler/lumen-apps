@@ -50,6 +50,7 @@ impl Photos {
                     .child(chrome::title(self.place_name()).truncate())
                     .child(div().text_size(px(11.)).text_color(rgb(pal().text_dim)).truncate().child(self.subtitle())),
             )
+            .children(self.activity_el(window))
             .child(div().flex_1());
         tb = match self.search_field() {
             Some(f) => tb.child(f),

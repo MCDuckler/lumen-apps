@@ -576,7 +576,6 @@ impl Photos {
     pub fn looks_el(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         self.looks_open(cx);
         self.look_thumbs(cx);
-        let _ = window;
         let mut out: Vec<AnyElement> = Vec::new();
         let Some(e) = self.editor.as_ref() else { return out };
         let current = e.recipe.lut.clone();
@@ -588,7 +587,7 @@ impl Photos {
         let aspect = e.image().map(|r| r.size.1 as f32 / r.size.0.max(1) as f32).unwrap_or(0.66).clamp(0.5, 1.5);
         let tile_h = tile_w * aspect;
 
-        out.extend(self.film_el(tile_w, tile_h, cx));
+        out.extend(self.film_el(tile_w, tile_h, window, cx));
 
         // the look in use, with its amount
         let look_label = current.as_ref().map(|l| label(&l.name)).unwrap_or_else(|| "None".into());
@@ -665,7 +664,7 @@ impl Photos {
             let thumb = self.looks.preset_thumbs.get(&id).cloned();
             let on = linked == Some(id);
             tiles.push(
-                self.tile(("lk-p", id as usize), p.name.clone(), thumb, tile_w, tile_h, on, hover == Some(Hover::Preset(id)), None, cx)
+                self.tile(("lk-p", id as usize), p.name.clone(), thumb, tile_w, tile_h, on, hover == Some(Hover::Preset(id)), None, window, cx)
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| this.set_hover(if *h { Some(Hover::Preset(id)) } else { None }, cx)))
                     .on_click(cx.listener(move |this, _, _, cx| this.apply_preset(id, cx)))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, w, cx| {
@@ -694,7 +693,7 @@ impl Photos {
             let fav = self.looks.favourite(n);
             let (h1, h2, a1, s1) = (name.clone(), name.clone(), name.clone(), name.clone());
             tiles.push(
-                self.tile(("lk-l", i), label(n), thumb, tile_w, tile_h, on, hover == Some(Hover::Lut(name.clone())), Some((fav, s1)), cx)
+                self.tile(("lk-l", i), label(n), thumb, tile_w, tile_h, on, hover == Some(Hover::Lut(name.clone())), Some((fav, s1)), window, cx)
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                         let want = if *h { Some(Hover::Lut(h1.clone())) } else { None };
                         if *h || this.editor.as_ref().is_some_and(|e| e.hover == Some(Hover::Lut(h2.clone()))) {
@@ -710,7 +709,7 @@ impl Photos {
     }
 
     /// Film simulation: the stocks as tiles, and while one is on its paper and sliders.
-    fn film_el(&mut self, tile_w: f32, tile_h: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn film_el(&mut self, tile_w: f32, tile_h: f32, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         use p3k_render::film::{default_paper, label as film_label, PAPER_NAMES as PAPERS, STOCK_NAMES as STOCKS};
         let mut out: Vec<AnyElement> = Vec::new();
         let Some(e) = self.editor.as_ref() else { return out };
@@ -782,12 +781,58 @@ impl Photos {
                     .into_any_element(),
             );
             let dragging = self.edit_dragging();
-            for i in 0..crate::editor::FILM_FIELDS.len() {
+            for i in 0..crate::editor::FILM_BLOOM_FIELDS.start {
                 out.push(self.film_row(i, &r, dragging, cx));
+            }
+            // bloom: a diffusion filter in front of the lens
+            out.push(div().pt(px(4.)).text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(dim)).child("BLOOM").into_any_element());
+            let cur_bloom = f.diffusion.clone();
+            out.push(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(5.))
+                    .children(crate::editor::BLOOM_FILTERS.iter().enumerate().map(|(i, (v, l, what))| {
+                        let on = *v == cur_bloom;
+                        let val = v.to_string();
+                        div()
+                            .id(("fs-bloom", i))
+                            .px(px(9.))
+                            .h(px(24.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .text_size(px(11.))
+                            .cursor_pointer()
+                            .when(on, |d| d.bg(rgb(pal().accent)).text_color(rgb(0xffffff)))
+                            .when(!on, |d| d.bg(rgba(pal().hover)))
+                            .child(*l)
+                            .tooltip(tip(*what))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let v = val.clone();
+                                this.edit_set(move |r| if let Some(f) = r.film.as_mut() { f.diffusion = v }, cx)
+                            }))
+                    }))
+                    .into_any_element(),
+            );
+            if !cur_bloom.is_empty() {
+                for i in crate::editor::FILM_BLOOM_FIELDS {
+                    out.push(self.film_row(i, &r, dragging, cx));
+                }
             }
         }
         if loading && (film.is_some() || hover.is_some()) {
-            out.push(div().text_size(px(12.)).text_color(rgb(dim)).child("Loading the film base…").into_any_element());
+            out.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .text_size(px(12.))
+                    .text_color(rgb(dim))
+                    .child(lumen_ui::controls::spinner(12., dim, window))
+                    .child("Loading film data…")
+                    .into_any_element(),
+            );
         }
         let mut tiles: Vec<AnyElement> = Vec::new();
         for (i, (n, l)) in STOCKS.iter().enumerate() {
@@ -796,7 +841,7 @@ impl Photos {
             let on = film.as_ref().is_some_and(|f| f.stock == *n);
             let (h1, h2, a1) = (name.clone(), name.clone(), name.clone());
             tiles.push(
-                self.tile(("fs-s", i), l.to_string(), thumb, tile_w, tile_h, on, hover == Some(Hover::Film(name.clone())), None, cx)
+                self.tile(("fs-s", i), l.to_string(), thumb, tile_w, tile_h, on, hover == Some(Hover::Film(name.clone())), None, window, cx)
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                         let want = if *h { Some(Hover::Film(h1.clone())) } else { None };
                         if *h || this.editor.as_ref().is_some_and(|e| e.hover == Some(Hover::Film(h2.clone()))) {
@@ -900,8 +945,10 @@ impl Photos {
         on: bool,
         hovered: bool,
         star: Option<(bool, String)>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        let pending = thumb.is_none();
         div()
             .id(id)
             .flex()
@@ -920,6 +967,7 @@ impl Photos {
                     .when(on, |d| d.border_2().border_color(rgb(pal().accent)))
                     .when(hovered && !on, |d| d.border_2().border_color(rgba(0xffffff80)))
                     .children(thumb.map(|t| img(t).size_full().object_fit(ObjectFit::Cover)))
+                    .when(pending, |d| d.flex().items_center().justify_center().child(lumen_ui::controls::spinner(16., pal().text_dim, window)))
                     .when_some(star, |d, (fav, n)| {
                         d.child(
                             div()

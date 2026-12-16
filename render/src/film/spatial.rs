@@ -217,3 +217,52 @@ pub fn unsharp(p: &mut Plane, w: usize, h: usize, sigma: f64, amount: f64) {
     let a = amount as f32;
     p.par_iter_mut().zip(b.par_iter()).for_each(|(x, bl)| *x += a * (*x - bl));
 }
+
+/// A diffusion filter in front of the lens (bloom), on the film's raw exposure before halation.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Diffusion {
+    /// Pro-Mist: a share of all light spreads (glow, slightly lifted blacks).
+    Mist,
+    /// Black Pro-Mist: only the highlights spread; blacks stay.
+    BlackMist,
+    /// Glimmerglass: a tight sparkle around the highlights.
+    Glimmer,
+}
+
+impl Diffusion {
+    pub fn parse(s: &str) -> Option<Diffusion> {
+        match s {
+            "promist" => Some(Diffusion::Mist),
+            "black_promist" => Some(Diffusion::BlackMist),
+            "glimmer" => Some(Diffusion::Glimmer),
+            _ => None,
+        }
+    }
+}
+
+/// Spreads light like a diffusion filter. `strength` 0..1, `size` scales the glow; `knee` is the
+/// raw exposure above which highlight-only filters spread light (the caller puts it a couple of
+/// stops over mid grey). Energy-conserving: the light the filter spreads leaves its pixel.
+pub fn diffusion(raw: &mut [Plane; 3], w: usize, h: usize, kind: Diffusion, strength: f64, size: f64, knee: f32, px_um: f64) {
+    if strength <= 0.0 || size <= 0.0 {
+        return;
+    }
+    // (share of the light, (glow scale µm, weight)…) per filter
+    let (share, scales): (f64, &[(f64, f32)]) = match kind {
+        Diffusion::Mist => (0.30, &[(180.0, 0.55), (1100.0, 0.45)]),
+        Diffusion::BlackMist => (0.55, &[(220.0, 0.6), (1300.0, 0.4)]),
+        Diffusion::Glimmer => (0.40, &[(70.0, 0.7), (350.0, 0.3)]),
+    };
+    let s = (share * strength.min(2.0)) as f32;
+    let highlight_only = kind != Diffusion::Mist;
+    for plane in raw.iter_mut() {
+        // the light that scatters
+        let src: Plane = if highlight_only { plane.par_iter().map(|v| (v - knee).max(0.0)).collect() } else { plane.clone() };
+        let mut glow = vec![0f32; w * h];
+        for &(um, wt) in scales {
+            let b = exponential(&src, w, h, (um * size / px_um).max(0.3));
+            glow.par_iter_mut().zip(b.par_iter()).for_each(|(g, v)| *g += wt * v);
+        }
+        plane.par_iter_mut().zip(src.par_iter()).zip(glow.par_iter()).for_each(|((p, a), g)| *p += s * (g - a));
+    }
+}

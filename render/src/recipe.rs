@@ -74,6 +74,10 @@ pub struct FilmSpec {
     pub grain_size: f32,
     /// long edge of the frame on film, mm
     pub format_mm: f32,
+    /// diffusion filter (bloom): "" (none), "promist", "black_promist", "glimmer"
+    pub diffusion: String,
+    pub diffusion_amount: f32,
+    pub diffusion_size: f32,
 }
 
 impl Default for FilmSpec {
@@ -92,6 +96,9 @@ impl Default for FilmSpec {
             grain: 1.0,
             grain_size: 1.0,
             format_mm: 36.0,
+            diffusion: String::new(),
+            diffusion_amount: 0.5,
+            diffusion_size: 1.0,
         }
     }
 }

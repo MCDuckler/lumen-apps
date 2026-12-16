@@ -2,6 +2,7 @@
 //!
 //! Plans: ../plans/photos.md (built phases), ../plans/photos-complete.md (parity + UI revision). The look and window frame come from lumen-ui.
 
+mod activity;
 mod api;
 mod commands;
 mod browse;
@@ -39,7 +40,7 @@ actions!(
         SheetCancel, RotateLeft, RotateRight, CopyAdjustments, PasteAdjustments, Cull, ToggleStrip, ToggleUnrated,
         ExportPhotos, CopyPhotos, SetWallpaper, OpenDefault, PublishAlbum, CopyGalleryLink, OpenGallery, SyncGallery,
         GalleryQr, Unpublish, Search, Keywords, ToggleRatings, ToggleSidebar, ShowShortcuts, GoBack, GoForward,
-        ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, EditInWeb, CropMode, LooksMode, AdjustDates, ToggleStacks, KeepOnlyInBurst,
+        ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, EditInWeb, CropMode, LooksMode, ConvertLutsToFilm, UndoFilmConversion, AdjustDates, ToggleStacks, KeepOnlyInBurst,
         PresetApply, PresetUpdate, PresetApplyLinked, PresetRename, PresetDelete
     ]
 );
@@ -130,6 +131,9 @@ pub struct Photos {
     /// Inspector groups folded away.
     pub edit_folded: HashSet<String>,
     pub looks: looks::Looks,
+    pub activity: activity::Activity,
+    /// A visible grid tile is waiting for its thumbnail (its badge spins).
+    pub tiles_waiting: bool,
     pub org: organize::Organize,
     pub share: share::Share,
     pub find: find::Find,
@@ -197,6 +201,8 @@ impl Photos {
             editor: None,
             edit_folded: HashSet::new(),
             looks: Default::default(),
+            activity: Default::default(),
+            tiles_waiting: false,
             org: Default::default(),
             share: Default::default(),
             find: Default::default(),
@@ -241,6 +247,9 @@ impl Photos {
         cx.spawn(async move |this, cx| {
             let ex = cx.background_executor().clone();
             let up = ex.spawn(async { api::ensure_server() }).await;
+            if up {
+                let _ = this.update(cx, |t, cx| t.watch_activity(cx));
+            }
             if !up {
                 let _ = this.update(cx, |t, cx| {
                     t.status = Status::Offline("Photoshopper's server isn't running".into());
@@ -1155,6 +1164,12 @@ impl Photos {
         }
         let looks = self.editor.as_ref().is_some_and(|e| e.tab == editor::Tab::Looks);
         self.set_edit_tab(if looks { editor::Tab::Adjust } else { editor::Tab::Looks }, cx)
+    }
+    fn on_convert_luts(&mut self, _: &ConvertLutsToFilm, _: &mut Window, cx: &mut Context<Self>) {
+        self.start_film_convert(cx)
+    }
+    fn on_undo_film_conversion(&mut self, _: &UndoFilmConversion, _: &mut Window, cx: &mut Context<Self>) {
+        self.start_film_revert(cx)
     }
     fn on_compare_edit(&mut self, _: &CompareEdit, _: &mut Window, cx: &mut Context<Self>) {
         if self.editing() {

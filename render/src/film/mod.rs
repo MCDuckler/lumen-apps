@@ -289,6 +289,10 @@ pub struct FilmSettings {
     /// halation (back-reflection glow) and in-emulsion scatter strength, 1 = stock
     pub halation: f64,
     pub scatter: f64,
+    /// diffusion filter in front of the lens (bloom): kind, strength 0..1, size
+    pub diffusion: Option<spatial::Diffusion>,
+    pub diffusion_strength: f64,
+    pub diffusion_size: f64,
     /// spatial effects (halation, scatter, coupler diffusion, scanner sharpening) on/off
     pub spatial: bool,
     /// viewing flare on the print, % of the illuminant (spektrafilm's glare, its mean)
@@ -319,6 +323,9 @@ impl FilmSettings {
             format_mm: 36.0,
             halation: 1.0,
             scatter: 1.0,
+            diffusion: None,
+            diffusion_strength: 0.0,
+            diffusion_size: 1.0,
             spatial: true,
             glare_percent: 0.03,
             unsharp: (0.7, 0.7),
@@ -780,6 +787,12 @@ impl FilmPipeline {
         // 1. film raw exposure with halation and scatter, before the exposure gain (both linear)
         let mut k_raw = key(&[&s.film], &[input_id as f64, w as f64, h as f64, px_um, spatial, s.halation, s.scatter]);
         k_raw.extend(key(&[], &s.input_matrix.concat()));
+        // highlight-only diffusion spreads light above ~2 stops over metered mid grey
+        let diffusion = s.diffusion.filter(|_| s.spatial && s.diffusion_strength > 0.0);
+        let knee = (0.184 * 4.0 / 2f64.powf(s.auto_ev + s.exposure_ev)) as f32;
+        if let Some(d) = diffusion {
+            k_raw.extend(key(&[&format!("{d:?}")], &[s.diffusion_strength, s.diffusion_size, knee as f64]));
+        }
         let im = s.input_matrix;
         if self.raw.as_ref().is_none_or(|(k, _)| *k != k_raw) {
             self.density = None;
@@ -793,6 +806,10 @@ impl FilmPipeline {
             }
             drop(raw);
             lap("raw");
+            if let Some(d) = diffusion {
+                spatial::diffusion(&mut planes, w, h, d, s.diffusion_strength, s.diffusion_size, knee, px_um);
+                lap("diffusion");
+            }
             if s.spatial {
                 spatial::halation(&mut planes, w, h, &neg.film.halation, s.scatter, s.halation, px_um);
             }
@@ -1017,6 +1034,9 @@ pub fn settings_for(r: &crate::Recipe, auto_ev: f64) -> Option<FilmSettings> {
     s.grain = f.grain as f64;
     s.grain_size = f.grain_size as f64;
     s.format_mm = f.format_mm as f64;
+    s.diffusion = spatial::Diffusion::parse(&f.diffusion);
+    s.diffusion_strength = f.diffusion_amount as f64;
+    s.diffusion_size = f.diffusion_size as f64;
     s.input_matrix = wb_matrix(r);
     Some(s)
 }

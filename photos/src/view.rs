@@ -62,6 +62,7 @@ impl Photos {
 
         let mut drawn = std::collections::HashMap::new();
         let mut children: Vec<AnyElement> = Vec::new();
+        self.tiles_waiting = false;
         let rows = self.layout.visible(top - OVERSCAN, top + vh + OVERSCAN);
         for ri in rows {
             let row = self.layout.rows[ri].clone();
@@ -116,6 +117,11 @@ impl Photos {
             }
         }
         self.drawn = drawn;
+        if self.tiles_waiting || self.thumbs.pending_visible() {
+            // the tiles' loading badges spin (and appear once their 400 ms pass), at a
+            // gentle frame rate: a thumbnail rebuild can last hours
+            self.tick_soon(cx);
+        }
 
         let entity = cx.entity();
         let viewport = self.viewport.clone();
@@ -200,6 +206,10 @@ impl Photos {
         let a = it.aspect();
         let need = r.w.max(r.h) * scale * if self.arrange == Arrange::Square { a.max(1.0 / a) } else { 1.0 };
         let thumb = self.thumbs.get(&it, need as u32);
+        let waiting = self.thumbs.waiting(&it);
+        if waiting {
+            self.tiles_waiting = true;
+        }
         let selected = self.sel.contains(&it.id);
         let cursor = self.cursor == Some(pos);
         let small = r.w < 70.0;
@@ -262,6 +272,21 @@ impl Photos {
                 })
                 .when(cursor && !selected, |d| d.child(div().absolute().inset_0().border_1().border_color(rgba(pal().accent_ring))))
                 .children(stack)
+                .when(waiting && r.w >= 40.0, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .bottom(px(5.))
+                            .left(px(5.))
+                            .size(px(20.))
+                            .rounded_full()
+                            .bg(rgba(0x00000080))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(lumen_ui::controls::spinner_frame(12., 0xffffff)),
+                    )
+                })
                 .on_click(cx.listener(move |this, ev, _, cx| {
                     cx.stop_propagation();
                     this.click(pos, ev, cx);
@@ -557,6 +582,8 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_compare_edit))
             .on_action(cx.listener(Self::on_crop_mode))
             .on_action(cx.listener(Self::on_looks_mode))
+            .on_action(cx.listener(Self::on_convert_luts))
+            .on_action(cx.listener(Self::on_undo_film_conversion))
             .on_action(cx.listener(Self::on_set_sort))
             .on_action(cx.listener(Self::on_toggle_stacks))
             .on_action(cx.listener(Self::on_keep_only))

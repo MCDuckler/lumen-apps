@@ -612,6 +612,26 @@ pub fn base_linear(id: &str) -> Result<Vec<u8>> {
     get_bytes(&format!("/api/photos/{id}/base_linear"), 96 << 20)
 }
 
+/// What converting the library's LUT looks to film would touch (`film_convert.plan`).
+pub fn film_convert_plan() -> Result<Value> {
+    get_json("/api/film/convert/plan")
+}
+
+/// Starts the conversion (server job; poll [`activity`]).
+pub fn film_convert(stock: &str, reset_exposure: bool) -> Result<()> {
+    send("POST", "/api/film/convert", Some(&serde_json::json!({ "stock": stock, "reset_exposure": reset_exposure }))).map(|_| ())
+}
+
+/// Puts the library back as it was before the last conversion.
+pub fn film_convert_revert() -> Result<()> {
+    send("POST", "/api/film/convert/revert", Some(&serde_json::json!({}))).map(|_| ())
+}
+
+/// The server's background work: thumbnails left, renders queued, a conversion job.
+pub fn activity() -> Result<Value> {
+    get_json("/api/activity")
+}
+
 /// A Hald CLUT (PNG) by name.
 pub fn lut_png(name: &str) -> Result<Vec<u8>> {
     let enc: String = name
