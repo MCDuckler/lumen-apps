@@ -2,10 +2,12 @@
 //!
 //! - **Gallery**: the published galleries' look. A white paper mat of even width, a thin
 //!   black rule between photo and mat.
-//! - **Darkroom**: a darkroom print from a filed-out negative carrier. The film's clear rebate
-//!   prints as a black border of uneven width with a rough outer edge, a slightly soft inner
-//!   edge with rounded frame corners, and file nicks; every photo gets its own (seeded by its
-//!   id), on warm fibre-paper white.
+//! - **Darkroom**: a darkroom print from a filed-out negative carrier, on warm fibre-paper
+//!   white. The film's frame edge is nearly straight; around it the clear rebate prints black,
+//!   widest on the long side that carries the edge print (stock name, frame numbers, arrows,
+//!   pale on the print); the carrier's filed opening gives the outer edge its straight file
+//!   strokes, chips and slips; dust on the negative leaves white specks. Every photo gets its
+//!   own (seeded by its id), and the edge print names its film stock.
 
 use crate::layout::Rect;
 use gpui::{div, img, prelude::*, px, rgb, AnyElement, ObjectFit, RenderImage};
@@ -56,7 +58,7 @@ impl Frame {
         }
     }
     /// The black border reaches this far past the photo's edge (fraction of its long side).
-    const BAND: f32 = 0.02;
+    const BAND: f32 = 0.048;
 
     /// Mat width around a grid tile's photo (`w`×`h` = the tile).
     pub fn tile_mat(self, w: f32, h: f32) -> f32 {
@@ -64,7 +66,7 @@ impl Frame {
         match self {
             Frame::Off => 0.0,
             Frame::Gallery => m,
-            Frame::Darkroom => m + Self::BAND * w.max(h) * 0.9,
+            Frame::Darkroom => m * 0.7 + Self::BAND * w.max(h),
         }
     }
     /// Mat width around the viewer's photo (`area` = the stage).
@@ -73,7 +75,7 @@ impl Frame {
         match self {
             Frame::Off => 0.0,
             Frame::Gallery => (0.03 * s).clamp(12.0, 34.0),
-            Frame::Darkroom => (0.07 * s).clamp(26.0, 80.0),
+            Frame::Darkroom => (0.1 * s).clamp(34.0, 120.0),
         }
     }
     fn rule(mat: f32) -> f32 {
@@ -84,7 +86,7 @@ impl Frame {
 /// Darkroom borders made so far: (photo, pixel size) → image, and when last drawn.
 #[derive(Default)]
 pub struct Cache {
-    map: HashMap<(String, u32, u32), (Arc<RenderImage>, u64)>,
+    map: HashMap<(String, String, u32, u32), (Arc<RenderImage>, u64)>,
     frame: u64,
 }
 
@@ -101,9 +103,9 @@ impl Cache {
         let old: Vec<_> = self.map.iter().filter(|(_, (_, f))| now.saturating_sub(*f) > 120).map(|(k, _)| k.clone()).collect();
         old.into_iter().filter_map(|k| self.map.remove(&k)).map(|(i, _)| i).collect()
     }
-    fn border(&mut self, id: &str, w: u32, h: u32) -> Arc<RenderImage> {
+    fn border(&mut self, id: &str, brand: &str, w: u32, h: u32) -> Arc<RenderImage> {
         let frame = self.frame;
-        let e = self.map.entry((id.to_string(), w, h)).or_insert_with(|| (darkroom_border(seed(id), w, h), frame));
+        let e = self.map.entry((id.to_string(), brand.to_string(), w, h)).or_insert_with(|| (darkroom_border(seed(id), w, h, brand), frame));
         e.1 = frame;
         e.0.clone()
     }
@@ -111,7 +113,7 @@ impl Cache {
 
 /// What to draw for a framed photo whose image sits at `r` with mat `mat`: (behind the photo,
 /// above it). `scale` = device pixels per logical pixel.
-pub fn layers(f: Frame, cache: &mut Cache, id: &str, r: Rect, mat: f32, scale: f32) -> (Vec<AnyElement>, Vec<AnyElement>) {
+pub fn layers(f: Frame, cache: &mut Cache, id: &str, stock: Option<&str>, r: Rect, mat: f32, scale: f32) -> (Vec<AnyElement>, Vec<AnyElement>) {
     let mut behind = Vec::new();
     let mut above = Vec::new();
     if f == Frame::Off || r.w < 2.0 || r.h < 2.0 {
@@ -119,8 +121,10 @@ pub fn layers(f: Frame, cache: &mut Cache, id: &str, r: Rect, mat: f32, scale: f
     }
     // darkroom: the easel never centres the print exactly
     let (dx, dy) = if f == Frame::Darkroom {
+        // a shift the black band still clears
+        let room = (mat - Frame::BAND * r.w.max(r.h)).max(0.0);
         let mut rng = Rng(seed(id) ^ 0x5eed);
-        (rng.range(-0.18, 0.18) * mat, rng.range(-0.18, 0.18) * mat)
+        (rng.range(-0.45, 0.45) * room, rng.range(-0.45, 0.45) * room)
     } else {
         (0.0, 0.0)
     };
@@ -136,7 +140,7 @@ pub fn layers(f: Frame, cache: &mut Cache, id: &str, r: Rect, mat: f32, scale: f
             let bucket = [192.0f32, 384.0, 768.0, 1280.0, 2048.0].into_iter().find(|b| *b >= long * 0.9).unwrap_or(2048.0);
             let k = bucket / long.max(1.0);
             let (pw, ph) = (((r.w * scale * k).round() as u32).max(8), ((r.h * scale * k).round() as u32).max(8));
-            let img_border = cache.border(id, pw, ph);
+            let img_border = cache.border(id, &edge_brand(stock), pw, ph);
             let m = Frame::BAND * r.w.max(r.h);
             above.push(
                 abs(Rect { x: r.x - m, y: r.y - m, w: r.w + 2.0 * m, h: r.h + 2.0 * m })
@@ -175,97 +179,203 @@ impl Rng {
     }
 }
 
-/// A smooth random curve along an edge: value noise, two octaves, in [-1, 1].
-struct Wave {
-    coarse: Vec<f32>,
-    fine: Vec<f32>,
-}
+/// A smooth random curve along an edge: value noise in [-1, 1] with `n` knots.
+struct Wave(Vec<f32>);
 impl Wave {
-    fn new(rng: &mut Rng) -> Wave {
-        Wave { coarse: (0..24).map(|_| rng.range(-1.0, 1.0)).collect(), fine: (0..160).map(|_| rng.range(-1.0, 1.0)).collect() }
+    fn new(rng: &mut Rng, n: usize) -> Wave {
+        Wave((0..n).map(|_| rng.range(-1.0, 1.0)).collect())
     }
     fn at(&self, t: f32) -> f32 {
-        fn sample(v: &[f32], t: f32) -> f32 {
-            let x = t.clamp(0.0, 1.0) * (v.len() - 1) as f32;
-            let i = (x as usize).min(v.len() - 2);
-            let f = x - i as f32;
-            let s = f * f * (3.0 - 2.0 * f);
-            v[i] * (1.0 - s) + v[i + 1] * s
-        }
-        0.8 * sample(&self.coarse, t) + 0.2 * sample(&self.fine, t)
+        let v = &self.0;
+        let x = t.clamp(0.0, 1.0) * (v.len() - 1) as f32;
+        let i = (x as usize).min(v.len() - 2);
+        let f = x - i as f32;
+        let s = f * f * (3.0 - 2.0 * f);
+        v[i] * (1.0 - s) + v[i + 1] * s
     }
 }
 
 /// One side of the border, in fractions of the photo's long side.
 struct Side {
-    /// How far the black eats into the photo, and reaches past its edge.
+    /// The film's frame edge (the camera gate): nearly straight, a hair inside the photo.
     inner: f32,
-    outer: f32,
-    /// Across the side (the carrier sat a little crooked).
     inner_tilt: f32,
-    outer_tilt: f32,
-    inner_wave: (Wave, f32),
-    outer_wave: (Wave, f32),
-    /// File nicks on the outer edge: (where along the side, width, depth).
+    inner_wave: Wave,
+    /// The filed carrier edge: straight file strokes (a polyline), chips, nicks.
+    strokes: Vec<(f32, f32)>,
+    chips: Wave,
+    chip_amp: f32,
     nicks: Vec<(f32, f32, f32)>,
 }
 impl Side {
-    fn new(rng: &mut Rng, wide: bool) -> Side {
-        let outer = if wide { rng.range(0.009, 0.015) } else { rng.range(0.004, 0.009) };
-        let n = (rng.next() * 3.0) as usize;
+    /// `reach`: how far past the photo the black goes on average.
+    fn new(rng: &mut Rng, reach: f32) -> Side {
+        // 2-5 file strokes, each a straight run at its own small angle
+        let n = 2 + (rng.next() * 4.0) as usize;
+        let mut cuts: Vec<f32> = (0..n - 1).map(|_| rng.range(0.1, 0.9)).collect();
+        cuts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let mut strokes = vec![(0.0, reach + rng.range(-0.3, 0.3) * reach * 0.35)];
+        for c in cuts {
+            strokes.push((c, reach + rng.range(-1.0, 1.0) * reach * 0.22));
+        }
+        strokes.push((1.0, reach + rng.range(-0.3, 0.3) * reach * 0.35));
+        let k = (rng.next() * 3.2) as usize;
         Side {
-            inner: rng.range(0.001, 0.0035),
-            outer,
-            inner_tilt: rng.range(-0.0012, 0.0012),
-            outer_tilt: rng.range(-0.003, 0.003),
-            inner_wave: (Wave::new(rng), rng.range(0.0002, 0.0007)),
-            outer_wave: (Wave::new(rng), rng.range(0.0006, 0.0018)),
-            nicks: (0..n).map(|_| (rng.range(0.08, 0.92), rng.range(0.004, 0.015), rng.range(0.001, 0.004))).collect(),
+            inner: rng.range(0.0004, 0.0016),
+            inner_tilt: rng.range(-0.0007, 0.0007),
+            inner_wave: Wave::new(rng, 6),
+            strokes,
+            chips: Wave::new(rng, 220),
+            chip_amp: rng.range(0.0003, 0.0008),
+            // narrow sides only slip outward (a nick there would close the black up)
+            nicks: (0..k).map(|_| (rng.range(0.05, 0.95), rng.range(0.002, 0.008), rng.range(if reach > 0.014 { -0.004 } else { 0.0 }, 0.003))).collect(),
         }
     }
     /// (inner, outer) at `t` along the side (0..1), fractions of the long side.
     fn at(&self, t: f32) -> (f32, f32) {
-        let c = t - 0.5;
-        let i = self.inner + self.inner_tilt * c + self.inner_wave.1 * self.inner_wave.0.at(t);
-        let mut o = self.outer + self.outer_tilt * c + self.outer_wave.1 * self.outer_wave.0.at(t);
+        let i = self.inner + self.inner_tilt * (t - 0.5) + 0.00012 * self.inner_wave.at(t);
+        let k = self.strokes.windows(2).position(|w| t <= w[1].0).unwrap_or(self.strokes.len() - 2);
+        let (a, b) = (self.strokes[k], self.strokes[k + 1]);
+        let f = ((t - a.0) / (b.0 - a.0).max(1e-6)).clamp(0.0, 1.0);
+        let mut o = a.1 + (b.1 - a.1) * f + self.chip_amp * self.chips.at(t);
         for (p, w, d) in &self.nicks {
             let z = (t - p) / w;
-            o += d * (-z * z).exp();
+            o += d * (-z * z * z * z).exp(); // flat-bottomed: a file slip, not a bump
         }
-        (i.max(0.0005), o.clamp(0.003, Frame::BAND - 0.002))
+        (i.max(0.0002), o.clamp(0.0055, Frame::BAND - 0.005))
     }
 }
 
-/// The border for a photo of `w`×`h` px: an RGBA image of the photo plus `BAND` × long side
-/// on every side, black where the border is.
-pub fn darkroom_border(seed: u64, w: u32, h: u32) -> Arc<RenderImage> {
+/// What the film's edge says: "KODAK PORTRA 160" for a stock, a plain safety-film marking
+/// for a photo without a film simulation.
+pub fn edge_brand(stock: Option<&str>) -> String {
+    let Some(s) = stock else { return "SAFETY FILM".into() };
+    let l = p3k_render::film::label(s).to_uppercase();
+    if s.starts_with("fujifilm_") {
+        format!("FUJIFILM {}", l.trim_start_matches("FUJI ").trim())
+    } else if s.starts_with("kodak_") {
+        format!("KODAK {}", l.replace('+', " +"))
+    } else {
+        l
+    }
+}
+
+// 5×7 edge-print glyphs ('>' = the frame arrow ▸).
+const GLYPHS: &[(char, [u8; 7])] = &[
+    ('0', [14, 17, 19, 21, 25, 17, 14]), ('1', [4, 12, 4, 4, 4, 4, 14]), ('2', [14, 17, 1, 2, 4, 8, 31]),
+    ('3', [31, 2, 4, 2, 1, 17, 14]), ('4', [2, 6, 10, 18, 31, 2, 2]), ('5', [31, 16, 30, 1, 1, 17, 14]),
+    ('6', [6, 8, 16, 30, 17, 17, 14]), ('7', [31, 1, 2, 4, 8, 8, 8]), ('8', [14, 17, 17, 14, 17, 17, 14]),
+    ('9', [14, 17, 17, 15, 1, 2, 12]), ('A', [14, 17, 17, 31, 17, 17, 17]), ('B', [30, 17, 17, 30, 17, 17, 30]),
+    ('C', [14, 17, 16, 16, 16, 17, 14]), ('D', [28, 18, 17, 17, 17, 18, 28]), ('E', [31, 16, 16, 30, 16, 16, 31]),
+    ('F', [31, 16, 16, 30, 16, 16, 16]), ('G', [14, 17, 16, 23, 17, 17, 15]), ('H', [17, 17, 17, 31, 17, 17, 17]),
+    ('I', [14, 4, 4, 4, 4, 4, 14]), ('J', [7, 2, 2, 2, 2, 18, 12]), ('K', [17, 18, 20, 24, 20, 18, 17]),
+    ('L', [16, 16, 16, 16, 16, 16, 31]), ('M', [17, 27, 21, 21, 17, 17, 17]), ('N', [17, 17, 25, 21, 19, 17, 17]),
+    ('O', [14, 17, 17, 17, 17, 17, 14]), ('P', [30, 17, 17, 30, 16, 16, 16]), ('Q', [14, 17, 17, 17, 21, 18, 13]),
+    ('R', [30, 17, 17, 30, 20, 18, 17]), ('S', [15, 16, 16, 14, 1, 1, 30]), ('T', [31, 4, 4, 4, 4, 4, 4]),
+    ('U', [17, 17, 17, 17, 17, 17, 14]), ('V', [17, 17, 17, 17, 17, 10, 4]), ('W', [17, 17, 17, 21, 21, 21, 10]),
+    ('X', [17, 17, 10, 4, 10, 17, 17]), ('Y', [17, 17, 10, 4, 4, 4, 4]), ('Z', [31, 1, 2, 4, 8, 16, 31]),
+    ('>', [16, 24, 28, 30, 28, 24, 16]), ('+', [0, 4, 4, 31, 4, 4, 0]), ('-', [0, 0, 0, 31, 0, 0, 0]),
+];
+
+fn glyph_on(c: char, gx: i32, gy: i32) -> bool {
+    if !(0..5).contains(&gx) || !(0..7).contains(&gy) {
+        return false;
+    }
+    GLYPHS.iter().find(|(g, _)| *g == c).is_some_and(|(_, rows)| rows[gy as usize] >> (4 - gx) & 1 == 1)
+}
+
+/// Coverage (0..1) of a line of edge print at (`u` along it, `v` across, both in units of the
+/// text's height; v in 0..1 is the text). Supersampled 3×3, so it comes out soft.
+fn text_cov(text: &[char], u: f32, v: f32, px: f32) -> f32 {
+    let adv = 6.0 / 7.0; // a 5-wide glyph and a space, in heights
+    let mut hit = 0;
+    for sy in 0..3 {
+        for sx in 0..3 {
+            // spread over ~2 px: the edge print is a contact exposure, never razor sharp
+            let (uu, vv) = (u + (sx as f32 - 1.0) * px * 0.8, v + (sy as f32 - 1.0) * px * 0.8);
+            if uu < 0.0 || !(0.0..1.0).contains(&vv) {
+                continue;
+            }
+            let k = (uu / adv) as usize;
+            let Some(&c) = text.get(k) else { continue };
+            let gx = ((uu - k as f32 * adv) / (1.0 / 7.0)) as i32;
+            let gy = ((1.0 - vv) * 7.0) as i32;
+            if glyph_on(c, gx, gy) {
+                hit += 1;
+            }
+        }
+    }
+    hit as f32 / 9.0
+}
+
+/// The border for a photo of `w`×`h` px: an image of the photo plus `BAND` × long side on
+/// every side. Black is the film's clear rebate and the carrier's filed opening, the pale
+/// lettering the film's edge print (dense on the negative, so light on the print), white
+/// specks the dust that was on the negative.
+pub fn darkroom_border(seed: u64, w: u32, h: u32, brand: &str) -> Arc<RenderImage> {
     let mut rng = Rng(seed);
-    let wide = (rng.next() * 4.0) as usize; // one side usually comes out wider
-    let sides: Vec<Side> = (0..4).map(|i| Side::new(&mut rng, i == wide)).collect();
     let long = w.max(h) as f32;
+    let landscape = w >= h;
+    // sides: 0 top, 1 right, 2 bottom, 3 left. The long sides run along the film: one of them
+    // shows the rebate with its edge print, the other a narrower strip.
+    let (la, lb) = if landscape { (0, 2) } else { (3, 1) };
+    let print_side = if rng.next() < 0.5 { la } else { lb };
+    let reach: Vec<f32> = (0..4)
+        .map(|s| {
+            if s == print_side {
+                rng.range(0.035, 0.04)
+            } else if s == la || s == lb {
+                rng.range(0.008, 0.02)
+            } else {
+                rng.range(0.006, 0.022) // across the gap to the next frame
+            }
+        })
+        .collect();
+    let sides: Vec<Side> = (0..4).map(|i| Side::new(&mut rng, reach[i])).collect();
     let m = (Frame::BAND * long).round() as i32;
     let (ow, oh) = (w as i32 + 2 * m, h as i32 + 2 * m);
-    let r_out = 0.006 * long;
-    let r_in = 0.004 * long;
-    let soft_in = (0.0009 * long).max(0.6);
-    // per row/column edge positions (in px from the photo's edge, + = inward)
+    let r_out = 0.004 * long;
+    let r_in = 0.0025 * long;
+    let soft_in = (0.0006 * long).max(0.5);
+    let soft_out = (0.0011 * long).max(0.7);
+    // edge print: frame numbers with their arrow, the stock, repeated along the film
+    let n = 1 + (rng.next() * 35.0) as u32;
+    let flip = rng.next() < 0.5;
+    let text: Vec<char> = format!("   {n}   >{n}A        {brand}        {}   >{}A        {brand}        {}   >{}A        {brand}", n + 1, n + 1, n + 2, n + 2)
+        .chars()
+        .collect();
+    let text_h = 0.0135 * long;
+    let text_v0 = 0.011 * long; // from the photo's edge outward
+    let text_u0 = rng.range(-0.25, 0.0) * long;
+    // dust: specks and the odd short hair, only where the print is black
+    let specks: Vec<(f32, f32, f32)> = (0..(3.0 + rng.next() * 9.0) as usize)
+        .map(|_| (rng.next() * ow as f32, rng.next() * oh as f32, rng.range(0.25, 1.0) * (0.0009 * long).max(0.6)))
+        .collect();
+    let hair = (rng.next() < 0.45).then(|| {
+        let (x, y) = (rng.next() * ow as f32, rng.next() * oh as f32);
+        let a = rng.range(0.0, 6.28);
+        let len = rng.range(0.01, 0.03) * long;
+        let bend = rng.range(-0.4, 0.4);
+        (x, y, a, len, bend)
+    });
     let along = |s: usize, n: i32| -> Vec<(f32, f32)> {
-        (0..n).map(|k| {
-            let (i, o) = sides[s].at((k as f32 + 0.5) / n as f32);
-            (i * long, -o * long)
-        })
-        .collect()
+        (0..n)
+            .map(|k| {
+                let (i, o) = sides[s].at((k as f32 + 0.5) / n as f32);
+                (i * long, -o * long)
+            })
+            .collect()
     };
     let (top, bottom) = (along(0, w as i32), along(2, w as i32));
     let (left, right) = (along(3, h as i32), along(1, h as i32));
     let edge = |v: &Vec<(f32, f32)>, k: i32| v[k.clamp(0, v.len() as i32 - 1) as usize];
-    let reach = (Frame::BAND * long).ceil() as i32 + (0.012 * long).ceil() as i32 + 2;
+    let reach_px = m + (0.004 * long).ceil() as i32 + 2;
     let mut px = vec![0u8; (ow * oh * 4) as usize];
     for y in 0..oh {
         let py = (y - m) as f32 + 0.5;
-        let near_y = y < m + reach || y >= oh - m - reach;
+        let near_y = y < reach_px + 2 * (0.003 * long) as i32 || y >= oh - reach_px - 2 * (0.003 * long) as i32;
         for x in 0..ow {
-            if !near_y && x >= m + reach && x < ow - m - reach {
+            if !near_y && x >= reach_px && x < ow - reach_px {
                 continue;
             }
             let pxf = (x - m) as f32 + 0.5;
@@ -273,24 +383,73 @@ pub fn darkroom_border(seed: u64, w: u32, h: u32) -> Arc<RenderImage> {
             // distance from each photo edge, inward positive
             let d = [py, w as f32 - pxf, h as f32 - py, pxf];
             let e = [edge(&top, xi), edge(&right, yi), edge(&bottom, xi), edge(&left, yi)];
-            // outer shape (rounded corners): distance inside it
             let a: Vec<f32> = (0..4).map(|s| d[s] - e[s].1).collect();
             let so = rounded(&a, r_out);
             let b: Vec<f32> = (0..4).map(|s| d[s] - e[s].0).collect();
             let si = rounded(&b, r_in);
-            let alpha = smooth(-0.7, 0.7, so) * (1.0 - smooth(-soft_in, soft_in, si));
+            let alpha = smooth(-soft_out, soft_out, so) * (1.0 - smooth(-soft_in, soft_in, si));
             if alpha <= 0.002 {
                 continue;
             }
+            // the black itself: deep, a faint mottle, a touch lighter at the filed edge (penumbra)
+            let mott = 1.0 + 0.5 * ((x as f32 * 0.013).sin() * (y as f32 * 0.011).cos());
+            let mut c = [9.0 * mott, 10.0 * mott, 12.0 * mott];
+            // edge print, on its side of the film
+            let (u, v) = match print_side {
+                0 => (pxf, -py),
+                2 => (w as f32 - pxf, py - h as f32),
+                3 => (h as f32 - py, -pxf),
+                _ => (py, pxf - w as f32),
+            };
+            let len = if print_side % 2 == 0 { w as f32 } else { h as f32 };
+            let (mut tu, mut tv) = (u - text_u0, (v - text_v0) / text_h);
+            if flip {
+                tu = len - text_u0 - u;
+                tv = 1.0 - tv;
+            }
+            if (-0.2..1.2).contains(&tv) {
+                let cov = text_cov(&text, tu / text_h, tv, 1.0 / text_h);
+                if cov > 0.0 {
+                    let k = cov * 0.66;
+                    let ink = [168.0, 182.0, 194.0]; // BGR: a dim warm grey
+                    for ch in 0..3 {
+                        c[ch] = c[ch] * (1.0 - k) + ink[ch] * k;
+                    }
+                }
+            }
+            // dust
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let mut dust = 0.0f32;
+            for (sx, sy, r) in &specks {
+                let dd = ((fx - sx).powi(2) + (fy - sy).powi(2)).sqrt();
+                dust = dust.max(1.0 - smooth(r * 0.6, r * 1.3, dd));
+            }
+            if let Some((hx, hy, ha, hl, hb)) = hair {
+                // a gently bent hair: distance to the curve, sampled
+                let mut best = f32::INFINITY;
+                for k in 0..24 {
+                    let t = k as f32 / 23.0;
+                    let ang = ha + hb * (t - 0.5) * 2.0;
+                    let (qx, qy) = (hx + ang.cos() * hl * (t - 0.5), hy + ang.sin() * hl * (t - 0.5) + hb * hl * 0.15 * (t * (1.0 - t)) * 4.0);
+                    best = best.min(((fx - qx).powi(2) + (fy - qy).powi(2)).sqrt());
+                }
+                let r = (0.00035 * long).max(0.45);
+                dust = dust.max((1.0 - smooth(r * 0.5, r * 1.6, best)) * 0.85);
+            }
+            if dust > 0.0 {
+                let paper = [236.0, 242.0, 244.0];
+                for ch in 0..3 {
+                    c[ch] = c[ch] * (1.0 - dust) + paper[ch] * dust;
+                }
+            }
             let o = ((y * ow + x) * 4) as usize;
-            // BGRA, near black with a trace of warmth
-            px[o] = 9;
-            px[o + 1] = 10;
-            px[o + 2] = 12;
+            px[o] = c[0].min(255.0) as u8;
+            px[o + 1] = c[1].min(255.0) as u8;
+            px[o + 2] = c[2].min(255.0) as u8;
             px[o + 3] = (alpha * 255.0) as u8;
         }
     }
-    // premultiplied is not expected: GPUI takes straight BGRA
+    // GPUI takes straight (not premultiplied) BGRA
     let buf = image::RgbaImage::from_raw(ow as u32, oh as u32, px).expect("border buffer");
     Arc::new(RenderImage::new([image::Frame::new(buf)]))
 }
@@ -318,8 +477,8 @@ mod tests {
     use super::*;
     #[test]
     fn border_differs_per_photo_and_frames_the_photo() {
-        let a = darkroom_border(seed("a"), 300, 200);
-        let b = darkroom_border(seed("b"), 300, 200);
+        let a = darkroom_border(seed("a"), 300, 200, "KODAK PORTRA 160");
+        let b = darkroom_border(seed("b"), 300, 200, "KODAK PORTRA 160");
         let (pa, pb) = (a.as_bytes(0).unwrap(), b.as_bytes(0).unwrap());
         assert_ne!(pa, pb);
         let s = a.size(0);
@@ -328,8 +487,19 @@ mod tests {
         // centre clear, the photo's edge black, the far margin clear
         assert_eq!(alpha(w / 2, h / 2), 0);
         let m = (Frame::BAND * 300.0).round() as usize;
-        assert!(alpha(w / 2, m - 1) > 200, "edge {}", alpha(w / 2, m - 1));
-        assert_eq!(alpha(w / 2, 0), 0);
+        for (x, y) in [(w / 2, m - 1), (w / 2, h - m), (m - 1, h / 2), (w - m, h / 2)] {
+            assert!(alpha(x, y) > 200, "edge at {x},{y}: {}", alpha(x, y));
+        }
+        assert!(alpha(w / 2, 0) < 12 && alpha(0, h / 2) < 12, "paper beyond the black");
+    }
+    #[test]
+    fn edge_print_names_the_stock() {
+        assert_eq!(edge_brand(Some("kodak_portra_160")), "KODAK PORTRA 160");
+        assert_eq!(edge_brand(Some("fujifilm_c200")), "FUJIFILM C200");
+        assert_eq!(edge_brand(None), "SAFETY FILM");
+        for c in edge_brand(Some("kodak_vision3_250d")).chars().filter(|c| *c != ' ') {
+            assert!(GLYPHS.iter().any(|(g, _)| *g == c), "no glyph for {c}");
+        }
     }
     #[test]
     fn modes_round_trip() {

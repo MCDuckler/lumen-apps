@@ -162,6 +162,12 @@ impl Photos {
                             window.dispatch_keystroke(k, cx);
                         }
                     }
+                    // the Film menu's actions: "film:kodak_ektar_100", "film:-" removes
+                    "film" => {
+                        use crate::batch_film::{BatchFilm, FilmChange};
+                        let c = if arg == "-" { FilmChange::Remove } else { FilmChange::Stock(arg.clone()) };
+                        window.dispatch_action(Box::new(BatchFilm(c)), cx);
+                    }
                     "move" => {
                         let n = nums(&arg);
                         if n.len() >= 2 {

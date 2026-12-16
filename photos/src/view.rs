@@ -240,7 +240,7 @@ impl Photos {
         let (photo, behind, above) = if framed {
             let mat = self.frame.tile_mat(r.w, r.h);
             let ir = Rect { x: mat, y: mat, w: r.w - 2.0 * mat, h: r.h - 2.0 * mat };
-            let (b, a) = crate::frames::layers(self.frame, &mut self.frames, &it.id, ir, mat, scale);
+            let (b, a) = crate::frames::layers(self.frame, &mut self.frames, &it.id, it.film.as_deref(), ir, mat, scale);
             let p = div().absolute().left(px(ir.x)).top(px(ir.y)).w(px(ir.w)).h(px(ir.h)).overflow_hidden().children(thumb.map(|t| img(t).size_full().object_fit(ObjectFit::Cover)));
             (p.into_any_element(), b, a)
         } else {
@@ -649,6 +649,7 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_cycle_frame))
             .on_action(cx.listener(Self::on_show_activity))
             .on_action(cx.listener(Self::on_compare_photos))
+            .on_action(cx.listener(Self::on_batch_film))
             .on_action(cx.listener(Self::on_invert_selection))
             .on_action(cx.listener(Self::on_select_edited))
             .on_action(cx.listener(Self::on_select_unrated))

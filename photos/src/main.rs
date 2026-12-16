@@ -4,6 +4,7 @@
 
 mod activity;
 mod dev;
+mod batch_film;
 mod compare;
 mod frames;
 mod select;

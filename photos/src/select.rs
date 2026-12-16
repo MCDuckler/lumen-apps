@@ -355,6 +355,19 @@ impl Photos {
             .child(stars)
             .child(sep())
             .child(capsule_button("bar-album", "list-add", true, false).tooltip(tip("Add to Album…")).on_click(cx.listener(|_, _, w, cx| w.dispatch_action(Box::new(AddToAlbum), cx))))
+            .child(
+                capsule_button("bar-film", "applications-graphics", true, false)
+                    .tooltip(tip("Film…"))
+                    .on_click(cx.listener(|this, ev: &gpui::ClickEvent, w, cx| {
+                        let at = ev.position();
+                        let menu = this.film_menu(true);
+                        let items = match menu {
+                            lumen_ui::menu::Item::Submenu { items, .. } => items,
+                            m => vec![m],
+                        };
+                        lumen_ui::menu::open(w, at, items, cx);
+                    })),
+            )
             .child(capsule_button("bar-export", "document-save", true, false).tooltip(tip("Export…")).on_click(cx.listener(|_, _, w, cx| w.dispatch_action(Box::new(ExportPhotos), cx))))
             .child(capsule_button("bar-trash", "user-trash", true, false).tooltip(tip("Delete")).on_click(cx.listener(|_, _, w, cx| w.dispatch_action(Box::new(Trash), cx))))
             .child(sep())

@@ -41,6 +41,8 @@ pub enum Op {
     Keyword { ids: Vec<String>, keyword: String, add: bool },
     /// Each photo's caption (None = none).
     Caption(Vec<(String, Option<String>)>),
+    /// Sets each photo's recipe (None: no edit); `other` is what they had before.
+    RecipeSwap { set: Vec<(String, Option<(Value, Option<i64>)>)>, other: Vec<(String, Option<(Value, Option<i64>)>)> },
     /// Capture dates moved by this many seconds.
     ShiftDates(Vec<String>, i64),
 }
@@ -65,6 +67,7 @@ impl Op {
             Op::Keyword { add: true, .. } => "Remove Keyword",
             Op::Keyword { .. } => "Add Keyword",
             Op::Caption(_) => "Caption",
+            Op::RecipeSwap { .. } => "Film Change",
         }
     }
 }
@@ -287,6 +290,7 @@ impl Photos {
             Op::Recipes { olds, paste, fields, undoing } => Op::Recipes { olds: olds.clone(), paste: paste.clone(), fields: fields.clone(), undoing: !undoing },
             Op::Keyword { ids, keyword, add } => Op::Keyword { ids: ids.clone(), keyword: keyword.clone(), add: !add },
             Op::Caption(p) => Op::Caption(p.iter().filter_map(|(id, _)| Some((id.clone(), self.lib.get(id)?.caption.clone()))).collect()),
+            Op::RecipeSwap { set, other } => Op::RecipeSwap { set: other.clone(), other: set.clone() },
         };
         // locally
         let lib = &mut self.lib;
@@ -308,7 +312,7 @@ impl Photos {
             }
             // A quarter turn swaps the tile's sides now; the server's edit brings the rest.
             Op::Rotate(ids, d) if d % 180 != 0 => ids.iter().for_each(|id| lib.edit(id, |it| std::mem::swap(&mut it.w, &mut it.h))),
-            Op::Rotate(..) | Op::Recipes { .. } => {}
+            Op::Rotate(..) | Op::Recipes { .. } | Op::RecipeSwap { .. } => {}
             Op::Keyword { ids, keyword, add } => ids.iter().for_each(|id| {
                 lib.edit(id, |it| {
                     let k = keyword.to_lowercase();
@@ -366,6 +370,10 @@ impl Photos {
                     let cur = r["rotation"].as_i64().unwrap_or(0) as i32;
                     r["rotation"] = ((cur + d).rem_euclid(360)).into();
                     api::put_edit(id, &r, preset)
+                }),
+                Op::RecipeSwap { set, .. } => set.iter().try_for_each(|(id, r)| match r {
+                    Some((r, p)) => api::put_edit(id, r, *p),
+                    None => api::clear_edit(id),
                 }),
                 Op::Recipes { olds, paste, fields, undoing } => {
                     if undoing {
@@ -754,6 +762,7 @@ impl Photos {
                 item(RotateRight).enabled(editable),
                 item(CopyAdjustments).enabled(n == 1 && editable),
                 item(PasteAdjustments).enabled(self.org.clipboard.is_some() && editable),
+                self.film_menu(editable),
             ]);
         }
         items.extend([MenuItem::Separator, item(ShowInFiles).enabled(n == 1)]);

@@ -663,7 +663,8 @@ impl Photos {
         let framed = |this: &mut Self, layers: &mut Vec<AnyElement>, pid: &str, img: Option<Arc<RenderImage>>, r: Rect, fit_w: f32| {
             // the mat scales with the photo (zoom, the open/close flight)
             let m = mat * r.w / fit_w.max(1.0);
-            let (behind, above) = crate::frames::layers(this.frame, &mut this.frames, pid, r, m, scale);
+            let stock = this.lib.get(pid).and_then(|i| i.film.clone());
+            let (behind, above) = crate::frames::layers(this.frame, &mut this.frames, pid, stock.as_deref(), r, m, scale);
             layers.extend(behind);
             layers.push(place(img, r));
             layers.extend(above);
