@@ -53,6 +53,35 @@ impl Photos {
         Some(if check { (x + 17.0, y + 17.0) } else { (x + r.w / 2.0, y + r.h / 2.0) })
     }
 
+    /// Space: auto-repeats are swallowed (they would toggle the viewer), and a press in the
+    /// grid starts a loupe that the release ends when held long.
+    pub fn watch_keys(&mut self, cx: &mut Context<Self>) {
+        if self.keys_sub.is_some() {
+            return;
+        }
+        let weak = cx.entity().downgrade();
+        self.keys_sub = Some(cx.intercept_keystrokes(move |ev, window, cx| {
+            let k = &ev.keystroke;
+            if k.key != "space" || k.modifiers.modified() {
+                return;
+            }
+            let _ = weak.update(cx, |t, cx| {
+                if t.typing(window, cx) {
+                    return;
+                }
+                let now = std::time::Instant::now();
+                // still down (a repeat), unless its release got lost long ago
+                if t.space_down.is_some_and(|d| now.duration_since(d) < Duration::from_millis(1500)) {
+                    t.space_down = Some(now);
+                    cx.stop_propagation();
+                    return;
+                }
+                t.space_down = Some(now);
+                t.space_peek = (!t.viewer_open() && !t.editing() && !t.comparing()).then_some(now);
+            });
+        }));
+    }
+
     pub fn run_dev_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(script) = std::env::var("P3K_DEV_SCRIPT") else { return };
         if self.dev_started {
@@ -73,6 +102,29 @@ impl Photos {
                         let dir = std::env::var("P3K_DEV_SHOTS").unwrap_or_else(|_| "/tmp".into());
                         let path = format!("{dir}/{arg}.png");
                         let _ = cx.background_executor().spawn(async move { std::process::Command::new("grim").arg(path).status() }).await;
+                        continue;
+                    }
+                    // "keydown:space,REPEATS" presses (and auto-repeats) a key, "keyup:space" releases it
+                    "keydown" | "keyup" => {
+                        let (k, n) = arg.split_once(',').unwrap_or((arg, "0"));
+                        let repeats = n.trim().parse::<u32>().unwrap_or(0);
+                        let k: &'static str = Box::leak(k.to_string().into_boxed_str());
+                        let Ok(ks) = Keystroke::parse(k) else { continue };
+                        if verb == "keyup" {
+                            let _ = cx.update(move |window, cx| {
+                                window.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: ks }), cx);
+                            });
+                            continue;
+                        }
+                        for i in 0..=repeats {
+                            if i > 0 {
+                                cx.background_executor().timer(Duration::from_millis(60)).await;
+                            }
+                            let k1 = ks.clone();
+                            let _ = cx.update(move |window, cx| {
+                                window.dispatch_event(PlatformInput::KeyDown(gpui::KeyDownEvent { keystroke: k1, is_held: i > 0, prefer_character_input: false }), cx);
+                            });
+                        }
                         continue;
                     }
                     _ => {}

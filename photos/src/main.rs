@@ -160,6 +160,11 @@ pub struct Photos {
     pub sweep: Option<select::Sweep>,
     pub sweep_ended: bool,
     pub compare: Option<compare::Compare>,
+    /// Space went down in the grid at this time: held long, its release closes the viewer.
+    pub space_peek: Option<std::time::Instant>,
+    /// Space is down (last event): its auto-repeats must not toggle the viewer.
+    pub space_down: Option<std::time::Instant>,
+    pub keys_sub: Option<gpui::Subscription>,
     sidebar_on: bool,
     pub folded: Vec<String>,
     pub counts: sidebar::Counts,
@@ -232,6 +237,9 @@ impl Photos {
             sweep: None,
             sweep_ended: false,
             compare: None,
+            space_peek: None,
+            space_down: None,
+            keys_sub: None,
             sidebar_on: saved.sidebar,
             folded: saved.folded.clone(),
             counts: Default::default(),

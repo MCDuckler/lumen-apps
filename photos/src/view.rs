@@ -532,6 +532,7 @@ impl Render for Photos {
         self.sync_meta_fields(cx);
         self.refresh_view();
         self.run_dev_script(window, cx);
+        self.watch_keys(cx);
         self.thumbs.begin_frame();
         self.frames.begin_frame();
         let content = match (&self.status, self.lib.items.is_empty()) {
@@ -591,6 +592,18 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_trash))
             .on_action(cx.listener(Self::on_restore))
             .on_action(cx.listener(Self::on_open))
+            // Loupe: hold Space in the grid to look, release to go back (a tap still opens).
+            .on_key_up(cx.listener(|this, ev: &gpui::KeyUpEvent, _, cx| {
+                if ev.keystroke.key != "space" {
+                    return;
+                }
+                this.space_down = None;
+                if let Some(t) = this.space_peek.take() {
+                    if t.elapsed() > std::time::Duration::from_millis(350) && this.viewer_open() && !this.editing() {
+                        this.close_viewer(cx);
+                    }
+                }
+            }))
             .on_action(cx.listener(Self::on_close))
             .on_action(cx.listener(Self::on_trash_force))
             .on_action(cx.listener(Self::on_new_album))
