@@ -1031,8 +1031,9 @@ pub fn settings_for(r: &crate::Recipe, auto_ev: f64) -> Option<FilmSettings> {
     s.gamma = f.contrast as f64;
     s.couplers = f.couplers as f64;
     s.halation = f.halation as f64;
-    s.grain = f.grain as f64;
-    s.grain_size = f.grain_size as f64;
+    let (amount, size) = stock_grain(&f.stock);
+    s.grain = f.grain as f64 * amount;
+    s.grain_size = f.grain_size as f64 * size;
     s.format_mm = f.format_mm as f64;
     s.diffusion = spatial::Diffusion::parse(&f.diffusion);
     s.diffusion_strength = f.diffusion_amount as f64;
@@ -1090,6 +1091,28 @@ pub const STOCK_NAMES: &[(&str, &str)] = &[
     ("kodak_vision3_500t", "Vision3 500T"),
 ];
 
+/// How grainy each stock is next to Portra 400 (= 1): (strength, crystal size). spektrafilm
+/// gives every stock the same grain model; these follow the published granularity (Kodak
+/// Print Grain Index, diffuse RMS granularity), approximately: Ektar and Vision3 50D finest,
+/// the 400–800 consumer stocks and pushed Portra coarsest.
+pub fn stock_grain(stock: &str) -> (f64, f64) {
+    match stock {
+        "kodak_ektar_100" => (0.72, 0.7),
+        "kodak_vision3_50d" => (0.7, 0.68),
+        "kodak_portra_160" => (0.85, 0.85),
+        "fujifilm_pro_400h" => (0.95, 0.92),
+        "kodak_vision3_250d" | "kodak_vision3_200t" => (0.9, 0.9),
+        "kodak_gold_200" | "kodak_verita_200d" | "fujifilm_c200" => (1.02, 1.0),
+        "kodak_portra_400" => (1.0, 1.0),
+        "kodak_ultramax_400" | "fujifilm_xtra_400" => (1.12, 1.12),
+        "kodak_vision3_500t" => (1.1, 1.1),
+        "kodak_portra_800" => (1.15, 1.18),
+        "kodak_portra_800_push1" => (1.22, 1.24),
+        "kodak_portra_800_push2" => (1.3, 1.3),
+        _ => (1.0, 1.0),
+    }
+}
+
 /// The print papers, with display names.
 pub const PAPER_NAMES: &[(&str, &str)] = &[
     ("kodak_portra_endura", "Portra Endura"),
@@ -1125,5 +1148,17 @@ mod catalogue_tests {
         for (p, _) in super::PAPER_NAMES {
             assert!(super::paper(p).is_some(), "{p}");
         }
+    }
+
+    #[test]
+    fn grain_follows_granularity() {
+        let g = |s| {
+            let (a, z) = super::stock_grain(s);
+            a * z
+        };
+        assert!(g("kodak_ektar_100") < g("kodak_portra_160"));
+        assert!(g("kodak_portra_160") < g("kodak_portra_400"));
+        assert!(g("kodak_portra_400") < g("kodak_portra_800"));
+        assert!(g("kodak_portra_800") < g("kodak_portra_800_push2"));
     }
 }
