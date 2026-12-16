@@ -188,7 +188,18 @@ impl Photos {
         } else {
             format!("{} {}", group(n), if n == 1 { "photo" } else { "photos" })
         };
-        let mut parts = vec![if self.sel.is_empty() { what } else { format!("{} of {what} selected", group(self.sel.len())) }];
+        let mut parts = vec![if self.sel.is_empty() {
+            what
+        } else {
+            // the selection outlives filters: what it holds out of view is not acted on
+            let shown = self.view.iter().filter(|&&i| self.sel.contains(&self.lib.items[i].id)).count();
+            let hidden = self.sel.len() - shown;
+            let mut s = format!("{} of {what} selected", group(shown));
+            if hidden > 0 {
+                s.push_str(&format!(" ({} not shown)", group(hidden)));
+            }
+            s
+        }];
         if let Scope::Album(a) = self.scope {
             if let Some(g) = self.gallery_of(a) {
                 parts.push(if g.live < g.total {

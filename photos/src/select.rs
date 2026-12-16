@@ -324,8 +324,8 @@ impl Photos {
         if !self.bar_shown() {
             return None;
         }
-        let n = self.sel.len();
         let ids = self.selected_ids();
+        let n = ids.len();
         let all_fav = !ids.is_empty() && ids.iter().all(|id| self.lib.get(id).is_some_and(|i| i.favorite));
         let sep = || div().w(px(1.)).h(px(18.)).mx(px(4.)).bg(rgba(pal().separator));
         let stars = div().flex().items_center().children((1..=5).map(|r| {

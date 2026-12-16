@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 actions!(
     photos,
     [
-        SelectAll, InvertSelection, SelectEdited, SelectUnrated, SelectFavourites, SelectToStart, SelectToEnd, GoStart, GoEnd, Deselect, Up, Down, Left, Right, SelectUp, SelectDown, SelectLeft, SelectRight, ZoomIn,
+        SelectAll, InvertSelection, SelectEdited, SelectUnrated, SelectFavourites, SelectRejected, PageUp, PageDown, SelectPageUp, SelectPageDown, SelectToStart, SelectToEnd, GoStart, GoEnd, Deselect, Up, Down, Left, Right, SelectUp, SelectDown, SelectLeft, SelectRight, ZoomIn,
         ZoomOut, LevelYears, LevelMonths, LevelAll, ToggleArrange, Favorite, Hide, Reject, Rate0, Rate1, Rate2,
         Rate3, Rate4, Rate5, Trash, Restore, Open, Close, Quit, ToggleZoom, ToggleInfo, EditPhoto, NewAlbum,
         AddToAlbum, RemoveFromAlbum, RenameAlbum, DeleteAlbum, Undo, Redo, ShowInFiles, TrashForce, SheetConfirm,
@@ -163,6 +163,8 @@ pub struct Photos {
     pub sweep_ended: bool,
     pub compare: Option<compare::Compare>,
     pub stock_cmp: Option<stock_compare::StockCompare>,
+    /// The selection the viewer was opened from (restored when it closes).
+    pub sel_before_viewer: Option<HashSet<String>>,
     /// Space went down in the grid at this time: held long, its release closes the viewer.
     pub space_peek: Option<std::time::Instant>,
     /// Space is down (last event): its auto-repeats must not toggle the viewer.
@@ -241,6 +243,7 @@ impl Photos {
             sweep_ended: false,
             compare: None,
             stock_cmp: None,
+            sel_before_viewer: None,
             space_peek: None,
             space_down: None,
             keys_sub: None,
@@ -790,6 +793,7 @@ impl Photos {
     fn go_to(&mut self, s: Scope, cx: &mut Context<Self>) {
         self.scope = s;
         self.viewer = None;
+        self.sel_before_viewer = None;
         match s {
             Scope::Album(id) if !self.org.members.contains_key(&id) => self.load_members(id, cx),
             Scope::Duplicates => self.load_duplicates(cx),
@@ -903,10 +907,12 @@ impl Photos {
         let vp = self.viewport.get();
         let top = self.scroll_y();
         let head = lumen_ui::theme::TOOLBAR_H + 8.0 + self.chips_h();
+        // the floating selection bar covers the bottom
+        let foot = if self.bar_shown() { 64.0 } else { 0.0 };
         let off = if r.y - head < top {
             r.y - head - 40.0
-        } else if r.y + r.h > top + vp.h {
-            r.y + r.h - vp.h + 12.0
+        } else if r.y + r.h > top + vp.h - foot {
+            r.y + r.h - vp.h + foot + 12.0
         } else {
             return;
         };
@@ -1107,6 +1113,46 @@ impl Photos {
     }
     fn on_select_favourites(&mut self, _: &SelectFavourites, _: &mut Window, cx: &mut Context<Self>) {
         self.select_where(|it| it.favorite, cx)
+    }
+    fn on_select_rejected(&mut self, _: &SelectRejected, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_where(|it| it.rating < 0, cx)
+    }
+    /// Page Up / Down: the cursor a screen up or down (Shift: extend the selection).
+    fn page(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
+        if self.level != Level::All || self.viewer.is_some() || self.view.is_empty() {
+            return;
+        }
+        let from = self.cursor.unwrap_or(0).min(self.view.len() - 1);
+        let Some(r) = self.layout.rect(from) else { return };
+        let step = (self.viewport.get().h * 0.85).max(r.h);
+        let y = r.y + r.h / 2.0 + if down { step } else { -step };
+        let to = match self.layout.nearest(r.center().0, y) {
+            Some(p) if p != from => p,
+            _ => if down { self.view.len() - 1 } else { 0 },
+        };
+        if extend {
+            let a = self.anchor.or(self.cursor).unwrap_or(from);
+            self.anchor = Some(a);
+            self.select_range(a, to);
+        } else if let Some(id) = self.item_at(to).map(|i| i.id.clone()) {
+            self.sel = HashSet::from([id]);
+            self.anchor = Some(to);
+        }
+        self.cursor = Some(to);
+        self.reveal(to);
+        cx.notify();
+    }
+    fn on_page_up(&mut self, _: &PageUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.page(false, false, cx)
+    }
+    fn on_page_down(&mut self, _: &PageDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.page(true, false, cx)
+    }
+    fn on_select_page_up(&mut self, _: &SelectPageUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.page(false, true, cx)
+    }
+    fn on_select_page_down(&mut self, _: &SelectPageDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.page(true, true, cx)
     }
     /// Home / End (Shift: extend the selection to there).
     fn jump_end(&mut self, end: bool, extend: bool, cx: &mut Context<Self>) {

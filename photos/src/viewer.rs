@@ -173,6 +173,8 @@ impl Photos {
         let Some(it) = self.item_at(pos) else { return };
         let id = it.id.clone();
         let from = self.drawn.get(&id).copied();
+        // a multi-selection comes back when the viewer closes
+        self.sel_before_viewer = (self.sel.len() > 1).then(|| self.sel.clone());
         self.sel = HashSet::from([id.clone()]);
         self.cursor = Some(pos);
         self.viewer = Some(Viewer {
@@ -257,6 +259,12 @@ impl Photos {
         self.reveal(pos);
         if let Some(v) = self.viewer.as_mut() {
             v.closing = Some(Instant::now());
+        }
+        if let Some(before) = self.sel_before_viewer.take() {
+            let keep: HashSet<String> = before.into_iter().filter(|id| self.lib.get(id).is_some()).collect();
+            if !keep.is_empty() {
+                self.sel = keep;
+            }
         }
         cx.notify();
     }
