@@ -99,3 +99,16 @@ spinners on Looks tiles, grid tile badges.
 
 P1.1–P1.4 → P2.1–P2.2 → P4.1 → P5.1 → P3.1 → the rest. P6.1 first of all, since it makes
 the others testable.
+
+## Status (2026-12-16)
+
+Done and checked in the app on the fixture server (`P3K_DEV_SCRIPT`):
+P1.1–P1.4 selection (c6ecd4f), P2.1–P2.2 activity popover + gallery "N changed" (4a2ae6f
+lumen-apps / 89e013f photo-edit), P4.1 compare (914f36b), P4.2 split (b991770), P4.3 loupe
+(42f7d39), P5.1 per-stock grain (render; FILM_VERSION deliberately not bumped, so cached
+film renders keep the old grain until re-edited), P3.1 favourites + film-stock filters on
+the existing filter menu (752a535; server items carry `film`, ae61cb5).
+
+Next: P5.4 batch film changes, P2.3 export progress, P2.4 errors with retry, P4.5 info
+panel, P4.4 frames in exports, P5.2/5.3/5.5, P3.2–3.3, P1.5–1.6, P6.3–6.4.
+
