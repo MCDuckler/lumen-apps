@@ -115,5 +115,13 @@ P4.5 film row in the info panel, P4.4 frames in exports (c2e364e), P5.3 B&W stoc
 Tri-X + Multigrade FB paper (b085e2b, render/tools/bw_bake.py) and the 8 B&W-LUT photos
 converted to HP5 on the live library (backup film-convert-20261216-113434.json).
 
-Next: P5.5, P5.2, P3.2–3.3, P1.5–1.6, P6.3–6.4.
+Then (2026-12-16): P5.5 denoise loupe through the film (7648d8f, photo-edit 3a4d3d5), P5.2
+stock comparison (c99a60f), P1.5 page keys + Select Rejected and P1.6 selection survives the
+viewer, filters and searches (6eb0e91, f4e4226), P3.2 was already there (sort menu), P3.3 Show
+Similar (39a418e), P6.3 frame-time log + darkroom borders off the UI thread (540f107), P6.4
+Retry on failed server actions (41e8240).
+
+All items done. Open ends: the first frame after start takes ~70 ms (grid + sidebar); the
+outage test of P6.4 saw Retry appear and re-offer itself, but a successful retry after the
+server came back was not observed (the box rebooted mid-test).
 
