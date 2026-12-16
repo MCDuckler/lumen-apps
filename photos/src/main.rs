@@ -4,6 +4,7 @@
 
 mod activity;
 mod dev;
+mod compare;
 mod frames;
 mod select;
 mod api;
@@ -43,7 +44,7 @@ actions!(
         SheetCancel, RotateLeft, RotateRight, CopyAdjustments, PasteAdjustments, Cull, ToggleStrip, ToggleUnrated,
         ExportPhotos, CopyPhotos, SetWallpaper, OpenDefault, PublishAlbum, CopyGalleryLink, OpenGallery, SyncGallery,
         GalleryQr, Unpublish, Search, Keywords, ToggleRatings, ToggleSidebar, ShowShortcuts, GoBack, GoForward,
-        ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, EditInWeb, CropMode, LooksMode, ConvertLutsToFilm, UndoFilmConversion, AdjustDates, ToggleStacks, CycleFrame, ShowActivity, KeepOnlyInBurst,
+        ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, EditInWeb, CropMode, LooksMode, ConvertLutsToFilm, UndoFilmConversion, AdjustDates, ToggleStacks, CycleFrame, ShowActivity, ComparePhotos, KeepOnlyInBurst,
         PresetApply, PresetUpdate, PresetApplyLinked, PresetRename, PresetDelete
     ]
 );
@@ -158,6 +159,7 @@ pub struct Photos {
     /// trailing click must not clear the selection).
     pub sweep: Option<select::Sweep>,
     pub sweep_ended: bool,
+    pub compare: Option<compare::Compare>,
     sidebar_on: bool,
     pub folded: Vec<String>,
     pub counts: sidebar::Counts,
@@ -229,6 +231,7 @@ impl Photos {
             dev_started: false,
             sweep: None,
             sweep_ended: false,
+            compare: None,
             sidebar_on: saved.sidebar,
             folded: saved.folded.clone(),
             counts: Default::default(),
@@ -950,7 +953,7 @@ impl Photos {
         }
     }
 
-    fn rate_only(&mut self, r: i32, cx: &mut Context<Self>) {
+    pub(crate) fn rate_only(&mut self, r: i32, cx: &mut Context<Self>) {
         let old: Vec<(String, i32)> = self.selected_ids().into_iter().filter_map(|id| Some((id.clone(), self.lib.get(&id)?.rating))).collect();
         if !old.is_empty() {
             self.record(organize::Op::Rating(old));
@@ -1124,6 +1127,9 @@ impl Photos {
         self.jump_end(true, false, cx)
     }
     fn on_deselect(&mut self, _: &Deselect, _: &mut Window, cx: &mut Context<Self>) {
+        if self.comparing() {
+            return self.close_compare(cx);
+        }
         if self.editing() && self.cropping() {
             return self.set_edit_tab(editor::Tab::Adjust, cx);
         }
@@ -1157,12 +1163,18 @@ impl Photos {
         self.step(Dir::Down, false, cx)
     }
     fn on_left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
+        if self.comparing() {
+            return self.compare_focus(-1, cx);
+        }
         if self.viewer.is_some() {
             return self.step_viewer(-1, cx);
         }
         self.step(Dir::Left, false, cx)
     }
     fn on_right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
+        if self.comparing() {
+            return self.compare_focus(1, cx);
+        }
         if self.viewer.is_some() {
             return self.step_viewer(1, cx);
         }
@@ -1193,6 +1205,9 @@ impl Photos {
         self.zoom(0.8, None, cx)
     }
     fn on_toggle_zoom(&mut self, _: &ToggleZoom, w: &mut Window, cx: &mut Context<Self>) {
+        if self.comparing() {
+            return self.compare_toggle_zoom(cx);
+        }
         if self.viewer.is_some() {
             self.viewer_toggle_zoom(None, w, cx)
         }
@@ -1425,6 +1440,9 @@ impl Photos {
     }
 
     fn on_open(&mut self, _: &Open, _: &mut Window, cx: &mut Context<Self>) {
+        if self.comparing() {
+            return self.compare_pick(cx);
+        }
         if self.viewer_open() {
             return self.close_viewer(cx);
         }
@@ -1434,6 +1452,12 @@ impl Photos {
         self.show_ratings = !self.show_ratings;
         self.remember();
         cx.notify();
+    }
+    fn on_compare_photos(&mut self, _: &ComparePhotos, _: &mut Window, cx: &mut Context<Self>) {
+        if self.comparing() {
+            return self.close_compare(cx);
+        }
+        self.start_compare(cx)
     }
     fn on_show_activity(&mut self, _: &ShowActivity, _: &mut Window, cx: &mut Context<Self>) {
         self.activity.popover = !self.activity.popover;

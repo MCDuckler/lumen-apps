@@ -48,7 +48,7 @@ impl Photos {
     }
 
     fn sweeping_allowed(&self) -> bool {
-        self.viewer.is_none() && self.level == Level::All && self.org.sheet.is_none()
+        self.viewer.is_none() && self.compare.is_none() && self.level == Level::All && self.org.sheet.is_none()
     }
 
     /// Starts painting from tile `pos`'s check circle.
@@ -317,7 +317,7 @@ impl Photos {
 
     /// The floating bar of actions for the selection.
     pub fn selection_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.sel.is_empty() || self.viewer.is_some() || self.level != Level::All {
+        if self.sel.is_empty() || self.viewer.is_some() || self.compare.is_some() || self.level != Level::All {
             return None;
         }
         let n = self.sel.len();

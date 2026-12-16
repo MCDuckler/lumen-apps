@@ -91,6 +91,7 @@ pub static COMMANDS: &[Cmd] = &[
     cmd!(ToggleZoom, "Actual Size / Fit (Viewer)", "View", ["z"]),
     cmd!(ToggleStrip, "Filmstrip (Viewer)", "View", ["f"]),
     cmd!(Cull, "Cull", "View", ["ctrl-k"]),
+    cmd!(ComparePhotos, "Compare Selected Photos", "View", ["shift-c"]),
     cmd!(ToggleUnrated, "Only Unrated (Cull)", "View", ["u"]),
     cmd!(ToggleSidebar, "Sidebar", "View", ["ctrl-alt-s"]),
     cmd!(ShowShortcuts, "Keyboard Shortcuts", "View", ["f1", "ctrl-/", "?", "shift-?"]),

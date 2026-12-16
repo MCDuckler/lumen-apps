@@ -26,7 +26,7 @@ const CLOSE_S: f32 = 0.26;
 const SLIDE_S: f32 = 0.24;
 const INFO_W: f32 = 300.;
 /// The viewer's backdrop: near-black in light and dark mode alike (photos read best on it).
-const VIEWER_BG: u32 = 0x0c0c0d;
+pub(crate) const VIEWER_BG: u32 = 0x0c0c0d;
 /// Long edge asked of the server for edited photos (unedited ones come at their preview size).
 const PREVIEW_PX: u32 = 2048;
 /// Decoded previews kept (the current photo and its neighbours, a few back).
@@ -114,6 +114,17 @@ pub struct Previews {
     failed: HashMap<String, Option<f64>>,
 }
 
+impl Previews {
+    /// The full preview for `id` at `stamp` has arrived (failed counts as arrived).
+    /// The loaded preview's aspect (width / height), the truth when the catalog lacks sizes.
+    pub fn aspect(&self, id: &str) -> Option<f32> {
+        self.map.get(id).map(|p| p.size.0 as f32 / p.size.1.max(1) as f32)
+    }
+    pub fn ready(&self, id: &str, stamp: Option<f64>) -> bool {
+        self.map.get(id).is_some_and(|p| p.stamp == stamp) || self.failed.get(id) == Some(&stamp)
+    }
+}
+
 fn ease(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     1.0 - (1.0 - t).powi(3)
@@ -125,7 +136,7 @@ fn lerp(a: Rect, b: Rect, t: f32) -> Rect {
 }
 
 /// The largest rect of aspect `a` inside `area`, centred.
-fn contain(a: f32, area: Rect) -> Rect {
+pub(crate) fn contain(a: f32, area: Rect) -> Rect {
     let (w, h) = if area.w / area.h.max(1.0) > a { (area.h * a, area.h) } else { (area.w, area.w / a) };
     Rect { x: area.x + (area.w - w) / 2.0, y: area.y + (area.h - h) / 2.0, w, h }
 }
@@ -309,7 +320,7 @@ impl Photos {
         }
     }
 
-    fn load_preview(&mut self, id: String, stamp: Option<f64>, edited: bool, cx: &mut Context<Self>) {
+    pub(crate) fn load_preview(&mut self, id: String, stamp: Option<f64>, edited: bool, cx: &mut Context<Self>) {
         let have = self.previews.map.get(&id).is_some_and(|p| p.stamp == stamp);
         if !have && self.previews.failed.get(&id) == Some(&stamp) {
             return;
@@ -356,7 +367,7 @@ impl Photos {
     }
 
     /// The sharpest image there is for `id` now.
-    fn image_for(&mut self, id: &str, need_px: u32) -> Option<Arc<RenderImage>> {
+    pub(crate) fn image_for(&mut self, id: &str, need_px: u32) -> Option<Arc<RenderImage>> {
         let it = self.lib.get(id)?.clone();
         if let Some(p) = self.previews.map.get(id).filter(|p| p.stamp == it.edited_at) {
             return Some(p.img.clone());
@@ -388,7 +399,10 @@ impl Photos {
         let area = if self.cropping() { Rect { x: area.x + 28.0, y: area.y + 20.0, w: area.w - 56.0, h: area.h - 40.0 } } else { area };
         // editing: the rendered photo's shape (rotation and crop change it)
         let edited = self.editor.as_ref().and_then(|e| e.image()).map(|r| r.size.0 as f32 / r.size.1.max(1) as f32);
-        let a = edited.or_else(|| self.viewer.as_ref().and_then(|v| self.lib.get(&v.id)).map(|i| i.aspect())).unwrap_or(1.0);
+        let a = edited
+            .or_else(|| self.viewer.as_ref().and_then(|v| self.previews.aspect(&v.id)))
+            .or_else(|| self.viewer.as_ref().and_then(|v| self.lib.get(&v.id)).map(|i| i.aspect()))
+            .unwrap_or(1.0);
         // print frame: the paper fits the stage, the photo sits inside its mat
         let mat = self.viewer_mat(area);
         let inner = Rect { x: area.x + mat, y: area.y + mat, w: (area.w - 2.0 * mat).max(1.0), h: (area.h - 2.0 * mat).max(1.0) };
