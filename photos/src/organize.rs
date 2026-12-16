@@ -713,8 +713,8 @@ impl Photos {
             self.anchor = Some(pos);
         }
         cx.notify();
-        let n = self.sel.len();
         let ids = self.selected_ids();
+        let n = ids.len();
         let all_fav = ids.iter().all(|id| self.lib.get(id).is_some_and(|i| i.favorite));
         let deleted = self.scope == Scope::Deleted;
         use crate::commands::{item, item_as};

@@ -560,7 +560,8 @@ impl Photos {
         }
         self.apply_search();
         self.view_gen += 1;
-        let shown: HashSet<&str> = self.view.iter().map(|&i| self.lib.items[i].id.as_str()).collect();
+        // the selection outlives filters and searches; photos that left the collection drop out
+        let shown: HashSet<&str> = self.unfiltered.iter().map(|&i| self.lib.items[i].id.as_str()).collect();
         self.sel.retain(|id| shown.contains(id.as_str()));
         if self.cursor.is_some_and(|c| c >= self.view.len()) {
             self.cursor = None;

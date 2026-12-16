@@ -132,6 +132,18 @@ impl Photos {
                         });
                         continue;
                     }
+                    // "filter:fav" toggles the Favourites filter
+                    "filter" => {
+                        let a = arg.to_string();
+                        let _ = _this.update(cx, |t, cx| {
+                            if a == "fav" {
+                                t.filter.favorites = !t.filter.favorites;
+                                t.view_dirty = true;
+                                cx.notify();
+                            }
+                        });
+                        continue;
+                    }
                     // "keydown:space,REPEATS" presses (and auto-repeats) a key, "keyup:space" releases it
                     "keydown" | "keyup" => {
                         let (k, n) = arg.split_once(',').unwrap_or((arg, "0"));

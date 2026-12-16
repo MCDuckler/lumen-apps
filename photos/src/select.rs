@@ -326,6 +326,9 @@ impl Photos {
         }
         let ids = self.selected_ids();
         let n = ids.len();
+        if n == 0 {
+            return None; // everything selected is out of view
+        }
         let all_fav = !ids.is_empty() && ids.iter().all(|id| self.lib.get(id).is_some_and(|i| i.favorite));
         let sep = || div().w(px(1.)).h(px(18.)).mx(px(4.)).bg(rgba(pal().separator));
         let stars = div().flex().items_center().children((1..=5).map(|r| {
