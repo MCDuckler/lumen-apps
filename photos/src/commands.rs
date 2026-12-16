@@ -76,6 +76,7 @@ pub static COMMANDS: &[Cmd] = &[
     cmd!(ToggleArrange, "Square / Justified Grid", "View", ["ctrl-j"]),
     cmd!(ToggleRatings, "Show Ratings on Tiles", "View", []),
     cmd!(ToggleStacks, "Stack Bursts", "View", []),
+    cmd!(CycleFrame, "Print Frame: None / Gallery / Darkroom", "View", ["b"]),
     cmd!(ZoomIn, "Zoom In", "View", ["ctrl-=", "ctrl-+"]),
     cmd!(ZoomOut, "Zoom Out", "View", ["ctrl--"]),
     cmd!(ToggleZoom, "Actual Size / Fit (Viewer)", "View", ["z"]),

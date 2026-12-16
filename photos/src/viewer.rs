@@ -389,7 +389,18 @@ impl Photos {
         // editing: the rendered photo's shape (rotation and crop change it)
         let edited = self.editor.as_ref().and_then(|e| e.image()).map(|r| r.size.0 as f32 / r.size.1.max(1) as f32);
         let a = edited.or_else(|| self.viewer.as_ref().and_then(|v| self.lib.get(&v.id)).map(|i| i.aspect())).unwrap_or(1.0);
-        (area, contain(a, area))
+        // print frame: the paper fits the stage, the photo sits inside its mat
+        let mat = self.viewer_mat(area);
+        let inner = Rect { x: area.x + mat, y: area.y + mat, w: (area.w - 2.0 * mat).max(1.0), h: (area.h - 2.0 * mat).max(1.0) };
+        (area, contain(a, inner))
+    }
+
+    /// The viewer's mat width (0 without a frame, and while cropping).
+    pub(crate) fn viewer_mat(&self, area: Rect) -> f32 {
+        if self.cropping() {
+            return 0.0;
+        }
+        self.frame.viewer_mat(area)
     }
 
     fn max_zoom(&self, scale: f32) -> f32 {
@@ -608,17 +619,28 @@ impl Photos {
                 .children(img.map(|i| img_el(i)))
                 .into_any_element()
         };
+        let mat = self.viewer_mat(area);
+        let framed = |this: &mut Self, layers: &mut Vec<AnyElement>, pid: &str, img: Option<Arc<RenderImage>>, r: Rect, fit_w: f32| {
+            // the mat scales with the photo (zoom, the open/close flight)
+            let m = mat * r.w / fit_w.max(1.0);
+            let (behind, above) = crate::frames::layers(this.frame, &mut this.frames, pid, r, m, scale);
+            layers.extend(behind);
+            layers.push(place(img, r));
+            layers.extend(above);
+        };
         match &slide {
             Some((t0, dir, old)) => {
                 let e = ease(now.duration_since(*t0).as_secs_f32() / SLIDE_S);
                 let w = area.w;
                 let old_img = self.image_for(old, 512);
                 let old_a = self.lib.get(old).map(|i| i.aspect()).unwrap_or(1.0);
-                let old_fit = contain(old_a, area);
-                layers.push(place(old_img, Rect { x: old_fit.x - dir * w * e, ..old_fit }));
-                layers.push(place(main_img, Rect { x: rect.x + dir * w * (1.0 - e), ..rect }));
+                let inner = Rect { x: area.x + mat, y: area.y + mat, w: (area.w - 2.0 * mat).max(1.0), h: (area.h - 2.0 * mat).max(1.0) };
+                let old_fit = contain(old_a, inner);
+                let old = old.clone();
+                framed(self, &mut layers, &old, old_img, Rect { x: old_fit.x - dir * w * e, ..old_fit }, old_fit.w);
+                framed(self, &mut layers, &id, main_img, Rect { x: rect.x + dir * w * (1.0 - e), ..rect }, fit.w);
             }
-            None => layers.push(place(main_img, rect)),
+            None => framed(self, &mut layers, &id, main_img, rect, fit.w),
         }
 
         // what the photo is still waiting for: a pill over its corner

@@ -309,6 +309,8 @@ impl Photos {
             )
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .child(div().text_size(px(13.)).child("Reset Exposure to 0"))

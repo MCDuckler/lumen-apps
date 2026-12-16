@@ -215,6 +215,17 @@ impl Photos {
         let small = r.w < 70.0;
         let show_ratings = self.show_ratings || self.viewer.as_ref().is_some_and(|v| v.cull);
         let stack = if small { None } else { self.stack_badge(&it.id, cx) };
+        // print frame: paper mat around the photo, inside the tile
+        let framed = self.frame != crate::frames::Frame::Off && r.w >= 48.0;
+        let (photo, behind, above) = if framed {
+            let mat = self.frame.tile_mat(r.w, r.h);
+            let ir = Rect { x: mat, y: mat, w: r.w - 2.0 * mat, h: r.h - 2.0 * mat };
+            let (b, a) = crate::frames::layers(self.frame, &mut self.frames, &it.id, ir, mat, scale);
+            let p = div().absolute().left(px(ir.x)).top(px(ir.y)).w(px(ir.w)).h(px(ir.h)).overflow_hidden().children(thumb.map(|t| img(t).size_full().object_fit(ObjectFit::Cover)));
+            (p.into_any_element(), b, a)
+        } else {
+            (div().size_full().children(thumb.map(|t| img(t).size_full().object_fit(ObjectFit::Cover))).into_any_element(), Vec::new(), Vec::new())
+        };
         Some(
             div()
                 .id(("t", pos))
@@ -227,7 +238,9 @@ impl Photos {
                 .opacity(fade)
                 .overflow_hidden()
                 .bg(rgba(pal().placeholder))
-                .children(thumb.map(|t| img(t).size_full().object_fit(ObjectFit::Cover)))
+                .children(behind)
+                .child(photo)
+                .children(above)
                 .when(it.rating < 0 && self.scope != Scope::Rejected, |d| d.opacity(0.4))
                 .when(!small, |d| {
                     d.when(it.is_video(), |d| {
@@ -495,6 +508,7 @@ impl Render for Photos {
         self.sync_meta_fields(cx);
         self.refresh_view();
         self.thumbs.begin_frame();
+        self.frames.begin_frame();
         let content = match (&self.status, self.lib.items.is_empty()) {
             (Status::Starting, true) => empty_state("emblem-photos", "Starting the library…", ""),
             (Status::Loading(n), true) => empty_state("emblem-photos", "Loading the library…", &group_photos(*n)),
@@ -512,6 +526,9 @@ impl Render for Photos {
         }
         self.thumbs.end_frame();
         for old in self.thumbs.evict() {
+            cx.drop_image(old, Some(window));
+        }
+        for old in self.frames.evict() {
             cx.drop_image(old, Some(window));
         }
         chrome::window_root()
@@ -588,6 +605,7 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_undo_film_conversion))
             .on_action(cx.listener(Self::on_set_sort))
             .on_action(cx.listener(Self::on_toggle_stacks))
+            .on_action(cx.listener(Self::on_cycle_frame))
             .on_action(cx.listener(Self::on_keep_only))
             .on_action(cx.listener(Self::on_set_filter))
             .on_action(cx.listener(Self::on_adjust_dates))

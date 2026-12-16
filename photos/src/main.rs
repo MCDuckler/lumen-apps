@@ -3,6 +3,7 @@
 //! Plans: ../plans/photos.md (built phases), ../plans/photos-complete.md (parity + UI revision). The look and window frame come from lumen-ui.
 
 mod activity;
+mod frames;
 mod api;
 mod commands;
 mod browse;
@@ -40,7 +41,7 @@ actions!(
         SheetCancel, RotateLeft, RotateRight, CopyAdjustments, PasteAdjustments, Cull, ToggleStrip, ToggleUnrated,
         ExportPhotos, CopyPhotos, SetWallpaper, OpenDefault, PublishAlbum, CopyGalleryLink, OpenGallery, SyncGallery,
         GalleryQr, Unpublish, Search, Keywords, ToggleRatings, ToggleSidebar, ShowShortcuts, GoBack, GoForward,
-        ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, EditInWeb, CropMode, LooksMode, ConvertLutsToFilm, UndoFilmConversion, AdjustDates, ToggleStacks, KeepOnlyInBurst,
+        ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, EditInWeb, CropMode, LooksMode, ConvertLutsToFilm, UndoFilmConversion, AdjustDates, ToggleStacks, CycleFrame, KeepOnlyInBurst,
         PresetApply, PresetUpdate, PresetApplyLinked, PresetRename, PresetDelete
     ]
 );
@@ -147,6 +148,9 @@ pub struct Photos {
     pub stacks: stacks::Stacks,
     pub stack_bursts: bool,
     pub show_ratings: bool,
+    /// Print frame around photos (a viewing mode).
+    pub frame: frames::Frame,
+    pub frames: frames::Cache,
     sidebar_on: bool,
     pub folded: Vec<String>,
     pub counts: sidebar::Counts,
@@ -213,6 +217,8 @@ impl Photos {
             stacks: stacks::Stacks::default(),
             stack_bursts: saved.stacks,
             show_ratings: saved.ratings,
+            frame: saved.frame,
+            frames: Default::default(),
             sidebar_on: saved.sidebar,
             folded: saved.folded.clone(),
             counts: Default::default(),
@@ -248,7 +254,22 @@ impl Photos {
             let ex = cx.background_executor().clone();
             let up = ex.spawn(async { api::ensure_server() }).await;
             if up {
-                let _ = this.update(cx, |t, cx| t.watch_activity(cx));
+                let _ = this.update(cx, |t, cx| {
+                    t.watch_activity(cx);
+                    // developer switch for driving the app in tests (no mouse): opens a sheet
+                    match std::env::var("P3K_DEV_SHEET").as_deref() {
+                        Ok("film-convert") => t.start_film_convert(cx),
+                        Ok("film-revert") => t.start_film_revert(cx),
+                        _ => {}
+                    }
+                    if let Some(pos) = std::env::var("P3K_DEV_OPEN").ok().and_then(|v| v.parse::<usize>().ok()) {
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+                            let _ = this.update(cx, |t, cx| t.open_viewer(pos, cx));
+                        })
+                        .detach();
+                    }
+                });
             }
             if !up {
                 let _ = this.update(cx, |t, cx| {
@@ -355,6 +376,7 @@ impl Photos {
             tile: self.tile,
             source: self.source,
             ratings: self.show_ratings,
+            frame: self.frame,
             sidebar: self.sidebar_on,
             folded: self.folded.clone(),
             sort: self.sort,
@@ -1342,6 +1364,12 @@ impl Photos {
     fn on_toggle_ratings(&mut self, _: &ToggleRatings, _: &mut Window, cx: &mut Context<Self>) {
         self.show_ratings = !self.show_ratings;
         self.remember();
+        cx.notify();
+    }
+    fn on_cycle_frame(&mut self, _: &CycleFrame, _: &mut Window, cx: &mut Context<Self>) {
+        self.frame = self.frame.next();
+        self.remember();
+        self.toast(self.frame.label(), false, cx);
         cx.notify();
     }
     fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
