@@ -29,6 +29,22 @@ pub struct Activity {
     changed_at: Option<Instant>,
     pub popover: bool,
     renders: u64,
+    /// An export running here: (done, total).
+    pub export: Option<(u64, u64)>,
+    /// What failed and can be tried again; kept until retried, dismissed, or (a gallery) synced
+    /// cleanly.
+    pub failures: Vec<Failure>,
+    /// Failed gallery syncs dismissed (gallery, when the failure happened): not shown again.
+    dismissed_syncs: Vec<(i64, i64)>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Failure {
+    /// Photos an export could not write.
+    Export { ids: Vec<String>, at: Instant },
+    /// A gallery sync that ended with failed uploads: (gallery, how many, the server's word,
+    /// when it ended).
+    Sync { gallery: i64, errored: u64, error: String, at: i64 },
 }
 
 pub fn thousands(n: u64) -> String {
@@ -131,6 +147,16 @@ impl Photos {
             })
             .detach();
         }
+        // failed gallery syncs: the server's list replaces ours (a clean sync drops one)
+        let a = &mut self.activity;
+        a.failures.retain(|f| !matches!(f, Failure::Sync { .. }));
+        for j in v["publish_failed"].as_array().into_iter().flatten() {
+            let (Some(g), Some(at)) = (j["target_id"].as_i64(), j["at"].as_f64().map(|t| t as i64)) else { continue };
+            if a.dismissed_syncs.contains(&(g, at)) || a.publish.iter().any(|p| p.0 == g) {
+                continue;
+            }
+            a.failures.push(Failure::Sync { gallery: g, errored: j["errored"].as_u64().unwrap_or(0), error: j["error"].as_str().unwrap_or("").to_string(), at });
+        }
         let a = &mut self.activity;
         let c = &v["convert"];
         let state = c["state"].as_str().unwrap_or("idle").to_string();
@@ -210,6 +236,9 @@ impl Photos {
         if a.renders > 0 {
             rows.push(row(symbol("image-x-generic", 13., dim), format!("Full-size renders: {} queued", thousands(a.renders)), "For exports and galleries".into()).into_any_element());
         }
+        if let Some((done, total)) = a.export {
+            rows.push(row(spinner(12., dim, window), format!("Exporting {} of {}", (done + 1).min(total), total), "Saving to Downloads".into()).into_any_element());
+        }
         for (id, done, total) in &a.publish {
             rows.push(row(spinner(12., dim, window), format!("Syncing {}", self.gallery_title(*id)), if *total > 0 { format!("{} / {} photos", thousands(*done), thousands(*total)) } else { "Starting…".into() }).into_any_element());
         }
@@ -234,6 +263,30 @@ impl Photos {
                                 .child("Sync")
                                 .on_click(cx.listener(move |this, _, _, cx| this.sync_gallery_now(id, cx))),
                         )
+                        .into_any_element(),
+                );
+            }
+        }
+        if !a.failures.is_empty() {
+            rows.push(div().pt(px(6.)).text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(pal().danger)).child("FAILED").into_any_element());
+            for (i, f) in a.failures.iter().enumerate() {
+                let (title, detail) = match f {
+                    Failure::Export { ids, .. } => (
+                        format!("Export: {} {} not saved", ids.len(), if ids.len() == 1 { "photo" } else { "photos" }),
+                        "Try again with the same photos".to_string(),
+                    ),
+                    Failure::Sync { gallery, errored, error, .. } => (
+                        format!("{}: {} {} not uploaded", self.gallery_title(*gallery), errored, if *errored == 1 { "photo" } else { "photos" }),
+                        if error.is_empty() { "Sync again to retry them".to_string() } else { error.clone() },
+                    ),
+                };
+                let btn = |id: &'static str, label: &'static str| {
+                    div().id((id, i)).px(px(10.)).h(px(24.)).flex().items_center().rounded_full().bg(rgba(pal().hover)).text_size(px(11.)).cursor_pointer().child(label)
+                };
+                rows.push(
+                    row(symbol("dialog-warning", 13., pal().danger), title, detail)
+                        .child(btn("fail-retry", "Retry").on_click(cx.listener(move |this, _, _, cx| this.retry_failure(i, cx))))
+                        .child(btn("fail-dismiss", "✕").on_click(cx.listener(move |this, _, _, cx| this.dismiss_failure(i, cx))))
                         .into_any_element(),
                 );
             }
@@ -275,6 +328,8 @@ impl Photos {
             let what = if kind == "revert" { "Undoing film conversion" } else { "Converting to film" };
             let t = if *total > 0 && stage == "photos" || kind == "revert" { format!("{what} · {} / {}", thousands(*done), thousands(*total)) } else { format!("{what}…") };
             (t, "Saving the new recipes; the grid follows as thumbnails are rebuilt".into())
+        } else if let Some((done, total)) = a.export {
+            (format!("Exporting {} of {}", (done + 1).min(total), total), "Rendering and saving to Downloads".into())
         } else if let Some((id, done, total)) = a.publish.first() {
             let t = if *total > 0 { format!("Syncing {} · {} / {}", self.gallery_title(*id), thousands(*done), thousands(*total)) } else { format!("Syncing {}…", self.gallery_title(*id)) };
             (t, "Rendering and uploading the gallery's changed photos".into())
@@ -282,6 +337,30 @@ impl Photos {
             let e = a.eta();
             let t = format!("Updating {} {}", thousands(a.thumbs_left), if a.thumbs_left == 1 { "thumbnail" } else { "thumbnails" });
             (if e.is_empty() { t } else { format!("{t} · {e}") }, "The server rebuilds thumbnails in the background; photos on screen go first".into())
+        } else if !a.failures.is_empty() {
+            let n = a.failures.len();
+            return Some(
+                div()
+                    .id("activity")
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(10.))
+                    .h(px(26.))
+                    .rounded_full()
+                    .bg(rgba(pal().hover))
+                    .text_size(px(11.))
+                    .text_color(rgb(pal().danger))
+                    .child(symbol("dialog-warning", 12., pal().danger))
+                    .child(format!("{n} {} failed", if n == 1 { "task" } else { "tasks" }))
+                    .tooltip(tip("Click to see what failed and retry"))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.activity.popover = !this.activity.popover;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
         } else {
             return None;
         };
@@ -307,6 +386,30 @@ impl Photos {
                 }))
                 .into_any_element(),
         )
+    }
+
+    pub fn retry_failure(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i >= self.activity.failures.len() {
+            return;
+        }
+        match self.activity.failures.remove(i) {
+            Failure::Export { ids, .. } => self.start_export(ids, cx),
+            Failure::Sync { gallery, at, .. } => {
+                self.activity.dismissed_syncs.push((gallery, at));
+                self.sync_gallery_now(gallery, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn dismiss_failure(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i >= self.activity.failures.len() {
+            return;
+        }
+        if let Failure::Sync { gallery, at, .. } = self.activity.failures.remove(i) {
+            self.activity.dismissed_syncs.push((gallery, at));
+        }
+        cx.notify();
     }
 
     /// Draws again in ~80 ms (loading badges spin without a 60 fps frame loop).

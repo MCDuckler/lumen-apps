@@ -80,7 +80,10 @@ fn cache_dir() -> PathBuf {
 
 enum Progress {
     Step(String),
-    Done(Result<(usize, usize, PathBuf), String>),
+    /// rendered so far, of how many
+    Count(u64, u64),
+    /// saved, the photos that failed, the folder
+    Done(Result<(usize, Vec<String>, PathBuf), String>),
 }
 
 impl Photos {
@@ -148,11 +151,12 @@ impl Photos {
         let jpeg = self.share.format == Format::Jpeg;
         let long_edge = Some(SIZES[self.share.size].0).filter(|&s| s > 0);
         let quality = QUALITIES[self.share.quality].0;
-        // (id, original path, is video)
-        let items: Vec<(String, Option<PathBuf>, bool)> =
-            ids.iter().filter_map(|id| self.lib.get(id)).map(|i| (i.id.clone(), i.path.clone().map(PathBuf::from), i.is_video())).collect();
+        // (id, original path, is video, file name)
+        let items: Vec<(String, Option<PathBuf>, bool, String)> =
+            ids.iter().filter_map(|id| self.lib.get(id)).map(|i| (i.id.clone(), i.path.clone().map(PathBuf::from), i.is_video(), i.filename.clone())).collect();
         let n = items.len();
         self.share.busy = true;
+        self.activity.export = Some((0, n as u64));
         self.progress(format!("Exporting {n} {}…", if n == 1 { "photo" } else { "photos" }), cx);
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Progress>();
         std::thread::spawn(move || {
@@ -165,13 +169,19 @@ impl Photos {
                 let done = matches!(p, Progress::Done(_));
                 let _ = this.update(cx, |t, cx| match p {
                     Progress::Step(s) => t.progress(s, cx),
+                    Progress::Count(d, n) => {
+                        t.activity.export = Some((d, n));
+                        cx.notify();
+                    }
                     Progress::Done(r) => {
                         t.share.busy = false;
+                        t.activity.export = None;
                         match r {
                             Ok((ok, failed, dir)) => {
                                 let mut text = format!("Exported {ok} {}", if ok == 1 { "file" } else { "files" });
-                                if failed > 0 {
-                                    text += &format!(" ({failed} failed)");
+                                if !failed.is_empty() {
+                                    text += &format!(" ({} failed, see Background Activity)", failed.len());
+                                    t.activity.failures.push(crate::activity::Failure::Export { ids: failed, at: Instant::now() });
                                 }
                                 t.show_toast(Toast { text, undo: false, at: Instant::now(), reveal: Some(dir), sticky: false }, cx);
                             }
@@ -457,15 +467,16 @@ fn collect(p: &Path, out: &mut Vec<PathBuf>, depth: u32) {
 }
 
 fn export_work(
-    items: &[(String, Option<PathBuf>, bool)],
+    items: &[(String, Option<PathBuf>, bool, String)],
     jpeg: bool,
     long_edge: Option<u32>,
     quality: u8,
     tx: &futures::channel::mpsc::UnboundedSender<Progress>,
-) -> Result<(usize, usize, PathBuf), String> {
+) -> Result<(usize, Vec<String>, PathBuf), String> {
     let dir = export_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let (mut ok, mut failed) = (0, 0);
+    let mut ok = 0;
+    let mut failed: Vec<String> = Vec::new();
     let copy = |src: &Path| -> bool {
         let name = src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let to = unique(&dir, &name);
@@ -479,14 +490,14 @@ fn export_work(
         }
         done
     };
-    let render: Vec<String> = items.iter().filter(|(_, _, v)| jpeg && !v).map(|(id, _, _)| id.clone()).collect();
-    for (_, path, video) in items {
+    let render: Vec<String> = items.iter().filter(|(_, _, v, _)| jpeg && !v).map(|(id, ..)| id.clone()).collect();
+    for (id, path, video, _) in items {
         if jpeg && !video {
             continue;
         }
         match path.as_deref().filter(|p| p.is_file()) {
             Some(p) if copy(p) => ok += 1,
-            _ => failed += 1,
+            _ => failed.push(id.clone()),
         }
     }
     if !render.is_empty() {
@@ -494,6 +505,7 @@ fn export_work(
         let v = loop {
             std::thread::sleep(std::time::Duration::from_millis(400));
             let v = api::export_job(&job).map_err(|e| e.to_string())?;
+            let _ = tx.unbounded_send(Progress::Count(v["done"].as_u64().unwrap_or(0), render.len() as u64));
             let _ = tx.unbounded_send(Progress::Step(format!(
                 "Exporting {} of {}…",
                 (v["done"].as_u64().unwrap_or(0) + 1).min(render.len() as u64),
@@ -505,14 +517,20 @@ fn export_work(
                 _ => {}
             }
         };
-        failed += v["errored"].as_u64().unwrap_or(0) as usize;
+        // which photo each file is: "IMG_1234-edit.jpg" ← IMG_1234.ARW
+        let stem = |n: &str| Path::new(n).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let mut saved: std::collections::HashSet<String> = Default::default();
         for f in v["files"].as_array().into_iter().flatten() {
             let Some(name) = f["name"].as_str() else { continue };
-            // "IMG_1234-edit.jpg" → "IMG_1234.jpg"
             let out = name.strip_suffix("-edit.jpg").map(|s| format!("{s}.jpg")).unwrap_or_else(|| name.to_string());
-            match api::export_file(&job, name, &unique(&dir, &out)) {
-                Ok(()) => ok += 1,
-                Err(_) => failed += 1,
+            if api::export_file(&job, name, &unique(&dir, &out)).is_ok() {
+                ok += 1;
+                saved.insert(stem(&out));
+            }
+        }
+        for (id, _, video, filename) in items {
+            if !video && render.contains(id) && !saved.contains(&stem(filename)) {
+                failed.push(id.clone());
             }
         }
     }

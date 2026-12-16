@@ -316,8 +316,12 @@ impl Photos {
     }
 
     /// The floating bar of actions for the selection.
+    pub fn bar_shown(&self) -> bool {
+        !(self.sel.is_empty() || self.viewer.is_some() || self.compare.is_some() || self.level != Level::All)
+    }
+
     pub fn selection_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.sel.is_empty() || self.viewer.is_some() || self.compare.is_some() || self.level != Level::All {
+        if !self.bar_shown() {
             return None;
         }
         let n = self.sel.len();

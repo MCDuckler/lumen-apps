@@ -794,7 +794,8 @@ impl Photos {
         Some(
             div()
                 .absolute()
-                .bottom(px(16.))
+                // above the selection bar when it shows
+                .bottom(px(if self.bar_shown() { 70. } else { 16. }))
                 .left_0()
                 .right_0()
                 .flex()
