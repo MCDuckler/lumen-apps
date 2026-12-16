@@ -3,7 +3,9 @@
 //! Plans: ../plans/photos.md (built phases), ../plans/photos-complete.md (parity + UI revision). The look and window frame come from lumen-ui.
 
 mod activity;
+mod dev;
 mod frames;
+mod select;
 mod api;
 mod commands;
 mod browse;
@@ -34,7 +36,7 @@ use std::time::{Duration, Instant};
 actions!(
     photos,
     [
-        SelectAll, Deselect, Up, Down, Left, Right, SelectUp, SelectDown, SelectLeft, SelectRight, ZoomIn,
+        SelectAll, InvertSelection, SelectEdited, SelectUnrated, SelectFavourites, SelectToStart, SelectToEnd, GoStart, GoEnd, Deselect, Up, Down, Left, Right, SelectUp, SelectDown, SelectLeft, SelectRight, ZoomIn,
         ZoomOut, LevelYears, LevelMonths, LevelAll, ToggleArrange, Favorite, Hide, Reject, Rate0, Rate1, Rate2,
         Rate3, Rate4, Rate5, Trash, Restore, Open, Close, Quit, ToggleZoom, ToggleInfo, EditPhoto, NewAlbum,
         AddToAlbum, RemoveFromAlbum, RenameAlbum, DeleteAlbum, Undo, Redo, ShowInFiles, TrashForce, SheetConfirm,
@@ -104,7 +106,7 @@ pub struct Photos {
     pub sel: HashSet<String>,
     /// Keyboard cursor and range anchor (positions in `view`).
     pub cursor: Option<usize>,
-    anchor: Option<usize>,
+    pub anchor: Option<usize>,
     pub thumbs: thumbs::Thumbs,
     pub focus: FocusHandle,
     /// Tile rects drawn last frame (viewport coords) and an animation from them.
@@ -151,6 +153,11 @@ pub struct Photos {
     /// Print frame around photos (a viewing mode).
     pub frame: frames::Frame,
     pub frames: frames::Cache,
+    dev_started: bool,
+    /// A rubber band or paint selection in progress, and whether the last one moved (its
+    /// trailing click must not clear the selection).
+    pub sweep: Option<select::Sweep>,
+    pub sweep_ended: bool,
     sidebar_on: bool,
     pub folded: Vec<String>,
     pub counts: sidebar::Counts,
@@ -219,6 +226,9 @@ impl Photos {
             show_ratings: saved.ratings,
             frame: saved.frame,
             frames: Default::default(),
+            dev_started: false,
+            sweep: None,
+            sweep_ended: false,
             sidebar_on: saved.sidebar,
             folded: saved.folded.clone(),
             counts: Default::default(),
@@ -815,6 +825,13 @@ impl Photos {
             self.sel = HashSet::from([id]);
             self.cursor = Some(pos);
             self.open_selected(cx);
+        } else if m.control && m.shift {
+            // add a range without dropping what is selected
+            let a = self.anchor.or(self.cursor).unwrap_or(pos);
+            let (lo, hi) = (a.min(pos), a.max(pos));
+            let more: Vec<String> = (lo..=hi).filter_map(|p| self.item_at(p).map(|i| i.id.clone())).collect();
+            self.sel.extend(more);
+            self.cursor = Some(pos);
         } else if m.control {
             if !self.sel.remove(&id) {
                 self.sel.insert(id);
@@ -1053,6 +1070,58 @@ impl Photos {
             self.sel = self.view.iter().map(|&i| self.lib.items[i].id.clone()).collect();
             cx.notify();
         }
+    }
+    fn select_where(&mut self, f: impl Fn(&library::Item) -> bool, cx: &mut Context<Self>) {
+        if self.level == Level::All && self.viewer.is_none() {
+            self.sel = self.view.iter().map(|&i| &self.lib.items[i]).filter(|it| f(it)).map(|it| it.id.clone()).collect();
+            cx.notify();
+        }
+    }
+    fn on_invert_selection(&mut self, _: &InvertSelection, _: &mut Window, cx: &mut Context<Self>) {
+        let cur = std::mem::take(&mut self.sel);
+        self.select_where(|it| !cur.contains(&it.id), cx);
+        if self.level != Level::All || self.viewer.is_some() {
+            self.sel = cur;
+        }
+    }
+    fn on_select_edited(&mut self, _: &SelectEdited, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_where(|it| it.has_edit, cx)
+    }
+    fn on_select_unrated(&mut self, _: &SelectUnrated, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_where(|it| it.rating == 0, cx)
+    }
+    fn on_select_favourites(&mut self, _: &SelectFavourites, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_where(|it| it.favorite, cx)
+    }
+    /// Home / End (Shift: extend the selection to there).
+    fn jump_end(&mut self, end: bool, extend: bool, cx: &mut Context<Self>) {
+        if self.level != Level::All || self.viewer.is_some() || self.view.is_empty() {
+            return;
+        }
+        let to = if end { self.view.len() - 1 } else { 0 };
+        if extend {
+            let a = self.anchor.or(self.cursor).unwrap_or(to);
+            self.anchor = Some(a);
+            self.select_range(a, to);
+        } else if let Some(id) = self.item_at(to).map(|i| i.id.clone()) {
+            self.sel = HashSet::from([id]);
+            self.anchor = Some(to);
+        }
+        self.cursor = Some(to);
+        self.reveal(to);
+        cx.notify();
+    }
+    fn on_select_to_start(&mut self, _: &SelectToStart, _: &mut Window, cx: &mut Context<Self>) {
+        self.jump_end(false, true, cx)
+    }
+    fn on_select_to_end(&mut self, _: &SelectToEnd, _: &mut Window, cx: &mut Context<Self>) {
+        self.jump_end(true, true, cx)
+    }
+    fn on_go_start(&mut self, _: &GoStart, _: &mut Window, cx: &mut Context<Self>) {
+        self.jump_end(false, false, cx)
+    }
+    fn on_go_end(&mut self, _: &GoEnd, _: &mut Window, cx: &mut Context<Self>) {
+        self.jump_end(true, false, cx)
     }
     fn on_deselect(&mut self, _: &Deselect, _: &mut Window, cx: &mut Context<Self>) {
         if self.editing() && self.cropping() {

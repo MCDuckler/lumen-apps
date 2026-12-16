@@ -54,6 +54,7 @@ impl Photos {
             self.anim_from.clear();
         }
         let level_fade = ease(now.duration_since(self.level_t0).as_secs_f32() / 0.18);
+        self.sweep_autoscroll(window);
         if self.anim_t0.is_some() || level_fade < 1.0 {
             window.request_animation_frame();
         }
@@ -87,8 +88,11 @@ impl Photos {
                         Some(p) => format!("{} · {}", p, group_photos(self.frames_in(s.start..s.start + s.len))),
                         None => group_photos(self.frames_in(s.start..s.start + s.len)),
                     };
+                    let check = (self.level == Level::All && sorted.is_none()).then(|| self.section_check(si, cx));
                     children.push(
                         div()
+                            .id(("hdr", si))
+                            .group("hdr")
                             .absolute()
                             .left(px(16.))
                             .right(px(16.))
@@ -100,6 +104,8 @@ impl Photos {
                             .pb(px(8.))
                             .child(div().flex_none().text_size(px(if months { 15. } else { 17. })).font_weight(gpui::FontWeight::BOLD).child(title))
                             .child(div().min_w_0().truncate().text_size(px(12.)).text_color(rgb(pal().text_dim)).pb(px(1.)).child(facts))
+                            .child(div().flex_1())
+                            .children(check)
                             .into_any_element(),
                     );
                 }
@@ -170,14 +176,28 @@ impl Photos {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .on_click(cx.listener(|this, _, _, cx| {
+                        if std::mem::take(&mut this.sweep_ended) {
+                            return;
+                        }
                         if !this.sel.is_empty() {
                             this.sel.clear();
                             cx.notify();
                         }
                     }))
-                    .child(div().relative().w_full().h(px(self.layout.height)).opacity(level_fade).children(children)),
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            // room below the last row for the selection bar
+                            .h(px(self.layout.height + if self.sel.is_empty() || viewing { 0.0 } else { 64.0 }))
+                            .opacity(level_fade)
+                            .children(children)
+                            .children(self.band_el()),
+                    ),
             )
             .child(measure)
+            .when(!viewing, |d| d.child(self.sweep_handlers(cx)))
+            .children(self.selection_bar(cx))
             .when(!viewing, |d| d.child(zoomer).child(lumen_ui::scroll::smooth(self.scroll.clone(), "photos-grid")))
             .into_any_element()
     }
@@ -267,24 +287,28 @@ impl Photos {
                 })
                 .when(selected, |d| {
                     let c = if active { pal().accent } else { pal().sel_inactive };
-                    d.child(div().absolute().inset_0().border(px(3.)).border_color(rgb(c))).child(
-                        div()
-                            .absolute()
-                            .bottom(px(6.))
-                            .right(px(6.))
-                            .size(px(18.))
-                            .rounded_full()
-                            .bg(rgb(c))
-                            .border_1()
-                            .border_color(rgb(0xffffff))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(symbol("object-select", 11., 0xffffff)),
-                    )
+                    // big tiles show the check circle top left (tile_check); small ones a badge
+                    d.child(div().absolute().inset_0().border(px(3.)).border_color(rgb(c))).when(small, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .bottom(px(6.))
+                                .right(px(6.))
+                                .size(px(18.))
+                                .rounded_full()
+                                .bg(rgb(c))
+                                .border_1()
+                                .border_color(rgb(0xffffff))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(symbol("object-select", 11., 0xffffff)),
+                        )
+                    })
                 })
                 .when(cursor && !selected, |d| d.child(div().absolute().inset_0().border_1().border_color(rgba(pal().accent_ring))))
                 .children(stack)
+                .when(!small, |d| d.child(self.tile_check(pos, selected, cx)))
                 .when(waiting && r.w >= 40.0, |d| {
                     d.child(
                         div()
@@ -507,6 +531,7 @@ impl Render for Photos {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_meta_fields(cx);
         self.refresh_view();
+        self.run_dev_script(window, cx);
         self.thumbs.begin_frame();
         self.frames.begin_frame();
         let content = match (&self.status, self.lib.items.is_empty()) {
@@ -606,6 +631,14 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_set_sort))
             .on_action(cx.listener(Self::on_toggle_stacks))
             .on_action(cx.listener(Self::on_cycle_frame))
+            .on_action(cx.listener(Self::on_invert_selection))
+            .on_action(cx.listener(Self::on_select_edited))
+            .on_action(cx.listener(Self::on_select_unrated))
+            .on_action(cx.listener(Self::on_select_favourites))
+            .on_action(cx.listener(Self::on_select_to_start))
+            .on_action(cx.listener(Self::on_select_to_end))
+            .on_action(cx.listener(Self::on_go_start))
+            .on_action(cx.listener(Self::on_go_end))
             .on_action(cx.listener(Self::on_keep_only))
             .on_action(cx.listener(Self::on_set_filter))
             .on_action(cx.listener(Self::on_adjust_dates))

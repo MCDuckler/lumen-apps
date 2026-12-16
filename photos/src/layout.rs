@@ -228,6 +228,24 @@ impl Layout {
         None
     }
 
+    /// Positions whose tiles overlap `r` (content coords).
+    pub fn in_rect(&self, r: Rect) -> Vec<usize> {
+        let mut out = Vec::new();
+        for row in &self.rows[self.visible(r.y, r.y + r.h)] {
+            if let RowKind::Tiles { first, xs, ws } = &row.kind {
+                if row.y + row.h < r.y || row.y > r.y + r.h {
+                    continue;
+                }
+                for (j, (&tx, &tw)) in xs.iter().zip(ws).enumerate() {
+                    if tx + tw >= r.x && tx <= r.x + r.w {
+                        out.push(first + j);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// The position nearest to (x, y): the anchor kept in place while zooming.
     pub fn nearest(&self, x: f32, y: f32) -> Option<usize> {
         if self.row_of.is_empty() {
