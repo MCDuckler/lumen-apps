@@ -503,6 +503,8 @@ impl Render for Photos {
             _ => self.grid(window, cx),
         };
         let viewer = self.viewer_el(window, cx);
+        // built before end_frame: its album covers ask for thumbnails too
+        let sidebar = self.sidebar_shown().then(|| self.sidebar(window, cx).into_any_element());
         let toast = self.toast_el(cx);
         let sheet = self.sheet_el(window, cx);
         if let Some(f) = self.org.focus_next.take() {
@@ -605,7 +607,7 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_source_all))
             .on_action(cx.listener(Self::on_source_camera))
             .on_action(cx.listener(Self::on_source_pictures))
-            .when(self.sidebar_shown(), |d| d.child(self.sidebar(window, cx)))
+            .children(sidebar)
             .child(
                 chrome::main_column()
                     .child(

@@ -18,9 +18,8 @@ pub struct Activity {
     pub job: Option<(String, String, u64, u64)>,
     /// The last job's outcome, so its end is announced once.
     last_state: String,
-    /// Thumbnails finished per second (smoothed) and the last sample.
-    rate: f64,
-    sample: Option<(Instant, u64)>,
+    /// Thumbnails left over the last minutes (the ETA comes from how fast it falls).
+    samples: std::collections::VecDeque<(Instant, u64)>,
     watching: bool,
     ticking: bool,
 }
@@ -35,6 +34,25 @@ fn thousands(n: u64) -> String {
         out.push(c);
     }
     out
+}
+
+impl Activity {
+    /// Time left at the pace of the last minutes; empty until there is a steady pace (the
+    /// server pauses the rebuild while you browse).
+    fn eta(&self) -> String {
+        let (Some(first), Some(last)) = (self.samples.front(), self.samples.back()) else { return String::new() };
+        let dt = last.0.duration_since(first.0).as_secs_f64();
+        if dt < 45.0 || first.1 <= last.1 {
+            return String::new();
+        }
+        let rate = (first.1 - last.1) as f64 / dt;
+        // stalled lately: no estimate rather than a wild one
+        let recent = self.samples.iter().rev().find(|s| last.0.duration_since(s.0).as_secs_f64() >= 30.0);
+        if recent.is_some_and(|s| s.1 <= last.1) {
+            return String::new();
+        }
+        eta(last.1 as f64 / rate)
+    }
 }
 
 fn eta(secs: f64) -> String {
@@ -73,18 +91,14 @@ impl Photos {
         let Some(v) = v else { return false };
         let a = &mut self.activity;
         let left = v["thumbs"]["queued"].as_u64().unwrap_or(0);
-        let done = v["thumbs"]["done"].as_u64().unwrap_or(0);
         let now = Instant::now();
-        if let Some((t, d)) = a.sample {
-            let dt = now.duration_since(t).as_secs_f64();
-            if dt > 0.5 && done >= d {
-                let r = (done - d) as f64 / dt;
-                a.rate = if a.rate == 0.0 { r } else { 0.8 * a.rate + 0.2 * r };
-            }
+        // a growing queue (new work) starts the estimate over
+        if left == 0 || a.samples.back().is_some_and(|s| left > s.1 + 20) {
+            a.samples.clear();
         }
-        a.sample = Some((now, done));
-        if left == 0 {
-            a.rate = 0.0;
+        a.samples.push_back((now, left));
+        while a.samples.front().is_some_and(|s| now.duration_since(s.0) > Duration::from_secs(300)) {
+            a.samples.pop_front();
         }
         a.thumbs_left = left;
         a.renders_queued = v["renders"]["queued"].as_u64().unwrap_or(0);
@@ -126,7 +140,7 @@ impl Photos {
             let t = if *total > 0 && stage == "photos" || kind == "revert" { format!("{what} · {} / {}", thousands(*done), thousands(*total)) } else { format!("{what}…") };
             (t, "Saving the new recipes; the grid follows as thumbnails are rebuilt".into())
         } else if a.thumbs_left > 0 {
-            let e = if a.rate > 0.0 { eta(a.thumbs_left as f64 / a.rate) } else { String::new() };
+            let e = a.eta();
             let t = format!("Updating {} {}", thousands(a.thumbs_left), if a.thumbs_left == 1 { "thumbnail" } else { "thumbnails" });
             (if e.is_empty() { t } else { format!("{t} · {e}") }, "The server rebuilds thumbnails in the background; photos on screen go first".into())
         } else {
