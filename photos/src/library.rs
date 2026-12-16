@@ -33,6 +33,9 @@ pub struct Item {
     pub rating: i32,
     #[serde(default)]
     pub has_edit: bool,
+    /// The edit's film stock, if it uses the film simulation.
+    #[serde(default)]
+    pub film: Option<String>,
     #[serde(default)]
     pub edited_at: Option<f64>,
     #[serde(default = "raw")]
@@ -434,7 +437,7 @@ impl Library {
     }
 }
 
-const CACHE_VERSION: u32 = 3;
+const CACHE_VERSION: u32 = 4; // 4: items carry `film`
 
 #[derive(Serialize, Deserialize)]
 struct CacheFile {

@@ -57,6 +57,9 @@ pub struct Filter {
     pub kind: Option<Kind>,
     pub camera: Option<String>,
     pub lens: Option<String>,
+    pub favorites: bool,
+    /// "*any" = any film, "*none" = no film, else a stock.
+    pub film: Option<String>,
 }
 
 impl Filter {
@@ -76,6 +79,13 @@ impl Filter {
             }
             && self.camera.as_ref().is_none_or(|c| it.camera.as_ref() == Some(c))
             && self.lens.as_ref().is_none_or(|l| it.lens.as_ref() == Some(l))
+            && (!self.favorites || it.favorite)
+            && match self.film.as_deref() {
+                None => true,
+                Some("*any") => it.film.is_some(),
+                Some("*none") => it.film.is_none(),
+                Some(s) => it.film.as_deref() == Some(s),
+            }
     }
 
     /// The chips: (label, which part to clear).
@@ -107,6 +117,15 @@ impl Filter {
         if let Some(l) = &self.lens {
             out.push((l.clone(), Part::Lens));
         }
+        if self.favorites {
+            out.push(("Favourites".into(), Part::Favorites));
+        }
+        match self.film.as_deref() {
+            None => {}
+            Some("*any") => out.push(("Film Simulation".into(), Part::Film)),
+            Some("*none") => out.push(("No Film".into(), Part::Film)),
+            Some(s) => out.push((p3k_render::film::label(s).to_string(), Part::Film)),
+        }
         out
     }
 
@@ -118,6 +137,8 @@ impl Filter {
             Part::Kind => self.kind = None,
             Part::Camera => self.camera = None,
             Part::Lens => self.lens = None,
+            Part::Favorites => self.favorites = false,
+            Part::Film => self.film = None,
         }
     }
 }
@@ -130,6 +151,8 @@ pub enum Part {
     Kind,
     Camera,
     Lens,
+    Favorites,
+    Film,
 }
 
 /// "SONY ILCE-7M3" → "Sony α7 III" style names for the cameras this library has; others as-is.
@@ -198,6 +221,8 @@ pub enum FilterChoice {
     Kind(Option<u8>),
     Camera(Option<String>),
     Lens(Option<String>),
+    Favorites,
+    Film(Option<String>),
     Clear,
 }
 
@@ -234,6 +259,8 @@ impl Photos {
             }
             FilterChoice::Camera(c) => f.camera = if f.camera == c { None } else { c },
             FilterChoice::Lens(l) => f.lens = if f.lens == l { None } else { l },
+            FilterChoice::Favorites => f.favorites = !f.favorites,
+            FilterChoice::Film(s) => f.film = if f.film == s { None } else { s },
             FilterChoice::Clear => *f = Filter::default(),
         }
         self.view_dirty = true;
@@ -260,6 +287,27 @@ impl Photos {
         rows.push(MenuItem::Separator);
         rows.push(act("Edited".into(), FilterChoice::Edited(Some(true)), f.edited == Some(true)));
         rows.push(act("Not Edited".into(), FilterChoice::Edited(Some(false)), f.edited == Some(false)));
+        rows.push(act("Favourites".into(), FilterChoice::Favorites, f.favorites));
+        // film: any, none, and the stocks used here
+        let mut stocks: std::collections::HashMap<String, usize> = Default::default();
+        for &i in &self.unfiltered {
+            if let Some(s) = &self.lib.items[i].film {
+                *stocks.entry(s.clone()).or_default() += 1;
+            }
+        }
+        let mut film_rows = vec![
+            act("Any Film Simulation".into(), FilterChoice::Film(Some("*any".into())), f.film.as_deref() == Some("*any")),
+            act("No Film".into(), FilterChoice::Film(Some("*none".into())), f.film.as_deref() == Some("*none")),
+        ];
+        if !stocks.is_empty() {
+            film_rows.push(MenuItem::Separator);
+            let mut v: Vec<_> = stocks.into_iter().collect();
+            v.sort_by(|a, b| b.1.cmp(&a.1));
+            for (s, n) in v {
+                film_rows.push(act(format!("{} ({})", p3k_render::film::label(&s), crate::view::group(n)), FilterChoice::Film(Some(s.clone())), f.film.as_ref() == Some(&s)));
+            }
+        }
+        rows.push(MenuItem::sub("Film", film_rows));
         rows.push(MenuItem::Separator);
         for (i, k) in ["Photos Only", "Videos Only", "RAW Only"].into_iter().enumerate() {
             let kind = [Kind::Photos, Kind::Videos, Kind::Raw][i];
@@ -413,4 +461,17 @@ mod tests {
         assert_eq!(section_title("rat:3").as_deref(), Some("★★★"));
         assert_eq!(camera_name("SONY ILCE-7M3"), "Sony α7 III");
     }
+    #[test]
+    fn film_and_favourite_filters() {
+        let mut a: Item = serde_json::from_str(r#"{"id":"a"}"#).unwrap();
+        let mut b = a.clone();
+        a.film = Some("kodak_portra_160".into());
+        b.favorite = true;
+        let f = |film: Option<&str>, fav: bool| Filter { film: film.map(Into::into), favorites: fav, ..Default::default() };
+        assert!(f(Some("*any"), false).admits(&a) && !f(Some("*any"), false).admits(&b));
+        assert!(f(Some("*none"), false).admits(&b) && !f(Some("*none"), false).admits(&a));
+        assert!(f(Some("kodak_portra_160"), false).admits(&a) && !f(Some("kodak_ektar_100"), false).admits(&a));
+        assert!(f(None, true).admits(&b) && !f(None, true).admits(&a));
+    }
+
 }
