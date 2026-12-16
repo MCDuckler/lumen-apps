@@ -109,6 +109,11 @@ lumen-apps / 89e013f photo-edit), P4.1 compare (914f36b), P4.2 split (b991770), 
 film renders keep the old grain until re-edited), P3.1 favourites + film-stock filters on
 the existing filter menu (752a535; server items carry `film`, ae61cb5).
 
-Next: P5.4 batch film changes, P2.3 export progress, P2.4 errors with retry, P4.5 info
-panel, P4.4 frames in exports, P5.2/5.3/5.5, P3.2–3.3, P1.5–1.6, P6.3–6.4.
+Then: realistic darkroom border (edge print with the stock, filed edge, dust), P5.4 batch film
+changes (d094fec), P2.3/2.4 export progress + failures with Retry (77ba873, server 53ec940),
+P4.5 film row in the info panel, P4.4 frames in exports (c2e364e), P5.3 B&W stocks HP5 Plus /
+Tri-X + Multigrade FB paper (b085e2b, render/tools/bw_bake.py) and the 8 B&W-LUT photos
+converted to HP5 on the live library (backup film-convert-20261216-113434.json).
+
+Next: P5.5, P5.2, P3.2–3.3, P1.5–1.6, P6.3–6.4.
 
