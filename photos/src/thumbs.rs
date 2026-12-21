@@ -134,6 +134,11 @@ impl Thumbs {
         slot.img.clone()
     }
 
+    /// The image held for a photo, whatever its size, without asking for one.
+    pub fn peek(&self, id: &str) -> Option<Arc<RenderImage>> {
+        self.slots.get(id).and_then(|s| s.img.clone())
+    }
+
     /// Some tile drawn this frame is waiting for its image.
     pub fn pending_visible(&self) -> bool {
         self.slots.values().any(|s| s.pending && s.last == self.frame)

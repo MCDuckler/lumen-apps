@@ -221,12 +221,16 @@ pub struct Album {
     /// The album's key photo (best rated, newest).
     #[serde(default)]
     pub cover_id: Option<String>,
+    /// "date" or "manual" (a hand-made order, e.g. from its board).
+    #[serde(default)]
+    pub order_mode: Option<String>,
 }
 
 fn send_json(method: &str, path: &str, body: &Value) -> Result<Value> {
     let url = format!("{}{path}", base());
     let r = match method {
         "PATCH" => agent().patch(url).header("X-Client-Id", client_id()).send_json(body),
+        "PUT" => agent().put(url).header("X-Client-Id", client_id()).send_json(body),
         "DELETE" => agent().delete(url).header("X-Client-Id", client_id()).force_send_body().send_json(body),
         _ => agent().post(url).header("X-Client-Id", client_id()).send_json(body),
     }
@@ -379,6 +383,12 @@ pub fn export_job(job: &str) -> Result<Value> {
 /// Downloads a rendered file into `to`.
 pub fn export_file(job: &str, name: &str, to: &std::path::Path) -> Result<()> {
     download(&format!("/api/batch_render/jobs/{job}/files/{}", urlencode(name)), to)
+}
+
+/// A board (or one frame of it) drawn as one picture: format png | jpg | pdf.
+pub fn export_board(id: i64, format: &str, frame: Option<&str>, long_edge: u32, theme: &str, to: &std::path::Path) -> Result<()> {
+    let frame = frame.map(|f| format!("&frame={}", urlencode(f))).unwrap_or_default();
+    download(&format!("/api/boards/{id}/export?format={format}&long_edge={long_edge}&theme={theme}{frame}"), to)
 }
 
 /// The edited photo as a JPEG at `long_edge`, into `to`.
@@ -860,4 +870,63 @@ mod fp_tests {
     fn fingerprint_matches_server() {
         assert_eq!(super::fingerprint(5, b"hello", b""), "00f7fdc6dd9058a861852b645bdf096e");
     }
+}
+
+// ---------------------------------------------------------------- boards
+
+/// A board's summary (sidebar).
+#[derive(Debug, Clone, Deserialize)]
+pub struct BoardInfo {
+    pub id: i64,
+    pub name: String,
+    #[serde(default)]
+    pub album_id: Option<i64>,
+    #[serde(default)]
+    pub photos: usize,
+    #[serde(default)]
+    pub cover_id: Option<String>,
+}
+
+pub fn boards() -> Result<Vec<BoardInfo>> {
+    serde_json::from_value(get_json("/api/boards")?["items"].clone()).map_err(|e| ApiError::Bad(e.to_string()))
+}
+
+pub fn board(id: i64) -> Result<crate::board::Board> {
+    serde_json::from_value(get_json(&format!("/api/boards/{id}"))?).map_err(|e| ApiError::Bad(e.to_string()))
+}
+
+/// The album's own board (the server makes it on first use).
+pub fn album_board(album: i64) -> Result<crate::board::Board> {
+    serde_json::from_value(get_json(&format!("/api/albums/{album}/board"))?).map_err(|e| ApiError::Bad(e.to_string()))
+}
+
+pub fn create_board(name: &str) -> Result<crate::board::Board> {
+    serde_json::from_value(send_json("POST", "/api/boards", &json!({"name": name}))?).map_err(|e| ApiError::Bad(e.to_string()))
+}
+
+pub fn patch_board(id: i64, body: &Value) -> Result<()> {
+    send_json("PATCH", &format!("/api/boards/{id}"), body).map(|_| ())
+}
+
+pub fn delete_board(id: i64) -> Result<()> {
+    let url = format!("{}/api/boards/{id}", base());
+    let r = agent().delete(url).header("X-Client-Id", client_id()).call().map_err(|e| ApiError::Offline(e.to_string()))?;
+    check(r).map(|_| ())
+}
+
+/// Item ops (put / patch / del with op times). Returns the server's answer: applied, stale,
+/// errors, version.
+pub fn board_ops(id: i64, ops: &[Value]) -> Result<Value> {
+    send_json("POST", &format!("/api/boards/{id}/ops"), &json!({"ops": ops}))
+}
+
+/// Hand-made album order; returns the album's members in the new order.
+pub fn set_album_order(album: i64, ids: &[String]) -> Result<Vec<String>> {
+    let v = send_json("PUT", &format!("/api/albums/{album}/order"), &json!({"photo_ids": ids}))?;
+    serde_json::from_value(v["members"].clone()).map_err(|e| ApiError::Bad(e.to_string()))
+}
+
+pub fn set_album_order_mode(album: i64, mode: &str) -> Result<Vec<String>> {
+    let v = send_json("PUT", &format!("/api/albums/{album}/order_mode"), &json!({"mode": mode}))?;
+    serde_json::from_value(v["members"].clone()).map_err(|e| ApiError::Bad(e.to_string()))
 }

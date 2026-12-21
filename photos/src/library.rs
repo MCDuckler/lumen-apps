@@ -147,6 +147,8 @@ pub enum Scope {
     Imported,
     /// A Photoshopper album (can feed a published gallery).
     Album(i64),
+    /// A free board (photos from anywhere laid out on a canvas).
+    Board(i64),
 }
 
 impl Scope {
@@ -175,6 +177,7 @@ impl Scope {
             Scope::Duplicates => "Duplicates",
             Scope::Imported => "Recently Imported",
             Scope::Album(_) => "Album",
+            Scope::Board(_) => "Board",
         }
     }
     pub fn symbol(self) -> &'static str {
@@ -191,6 +194,7 @@ impl Scope {
             Scope::Duplicates => "edit-copy",
             Scope::Imported => "folder-download",
             Scope::Album(_) => "folder-pictures",
+            Scope::Board(_) => "board-frame",
         }
     }
 }
@@ -217,7 +221,7 @@ impl Source {
 impl Scope {
     pub fn admits(self, it: &Item) -> bool {
         // Membership collections: everything still in the library (shown with its marks).
-        if matches!(self, Scope::Album(_) | Scope::Duplicates | Scope::Imported) {
+        if matches!(self, Scope::Album(_) | Scope::Board(_) | Scope::Duplicates | Scope::Imported) {
             return it.deleted_at.is_none() && (it.pair_id.is_none() || self == Scope::Duplicates) && (!it.hidden || self == Scope::Duplicates);
         }
         if self == Scope::Deleted {
@@ -281,6 +285,11 @@ impl Library {
         self.index = self.items.iter().enumerate().map(|(i, it)| (it.id.clone(), i)).collect();
     }
 
+    /// The library index of a photo.
+    pub fn index_of(&self, id: &str) -> Option<usize> {
+        self.index.get(id).copied()
+    }
+
     pub fn get(&self, id: &str) -> Option<&Item> {
         self.index.get(id).map(|&i| &self.items[i])
     }
@@ -315,6 +324,7 @@ impl Library {
         v.dedup();
         v
     }
+
 
     pub fn count(&self, scope: Scope, source: Source) -> usize {
         self.items.iter().filter(|it| scope.admits(it) && (scope == Scope::Deleted || source.admits(it))).count()

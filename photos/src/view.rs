@@ -556,6 +556,10 @@ impl Render for Photos {
         self.thumbs.begin_frame();
         self.frames.begin_frame();
         let content = match (&self.status, self.lib.items.is_empty()) {
+            _ if self.board_active() => {
+                let _s = crate::perf::span("board");
+                self.board_el(window, cx)
+            }
             (Status::Starting, true) => empty_state("emblem-photos", "Starting the library…", ""),
             (Status::Loading(n), true) => empty_state("emblem-photos", "Loading the library…", &group_photos(*n)),
             (Status::Offline(e), true) => empty_state("network-offline", "Photos can't reach the library", e),
@@ -601,7 +605,19 @@ impl Render for Photos {
         chrome::window_root()
             .drag_over::<gpui::ExternalPaths>(|s, _, _, _| s.bg(rgba(pal().accent_drop)))
             .on_drop(cx.listener(|this, p: &gpui::ExternalPaths, _, cx| this.on_files_dropped(p, cx)))
-            .key_context(if self.org.sheet.is_some() || self.typing(window, cx) { "PhotosSheet" } else { "Photos" })
+            .key_context(if self.org.sheet.is_some() || self.typing(window, cx) {
+                "PhotosSheet"
+            } else if self.board_active() && self.viewer.is_none() && self.compare.is_none() {
+                "Photos board"
+            } else {
+                "Photos"
+            })
+            .on_action(cx.listener(Self::on_board_cmd))
+            .on_action(cx.listener(Self::on_open_board))
+            .on_action(cx.listener(Self::on_board_row))
+            .on_action(cx.listener(Self::on_add_to_board))
+            .on_action(cx.listener(Self::on_toggle_board))
+            .on_action(cx.listener(Self::on_new_board))
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_select_all))
             .on_action(cx.listener(Self::on_deselect))

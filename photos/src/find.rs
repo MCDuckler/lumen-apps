@@ -100,11 +100,19 @@ impl Photos {
         self.find.field.as_ref().is_some_and(|(e, _)| f(e))
             || self.find.caption.as_ref().is_some_and(|(_, e, _)| f(e))
             || self.find.keyword.as_ref().is_some_and(|(_, e, _)| f(e))
+            || self.board_editing_focused(window, cx)
+            || self.board_find_focused(window, cx)
     }
 
     /// Escape in a field: the search closes; the caption goes back to what it was; the keyword
     /// field empties. The keyboard returns to the grid.
     pub fn leave_field(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.board_editing_focused(window, cx) {
+            return self.board_cancel_edit(cx);
+        }
+        if self.board_find_focused(window, cx) {
+            return self.board_close_find(cx);
+        }
         let focused = |e: &Entity<TextInput>, cx: &Context<Self>| e.read(cx).focus_handle(cx).is_focused(window);
         if self.find.field.as_ref().is_some_and(|(e, _)| focused(e, cx)) {
             return self.close_search(cx);
@@ -123,6 +131,12 @@ impl Photos {
     /// Enter in a field: from the search on to the results; the caption is saved; the
     /// keyword is added (and the field stays for the next one).
     pub fn submit_field(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.board_editing_focused(window, cx) {
+            return self.board_finish_edit(cx);
+        }
+        if self.board_find_focused(window, cx) {
+            return; // the field's own Submit steps through the hits
+        }
         let focused = |e: &Entity<TextInput>, cx: &Context<Self>| e.read(cx).focus_handle(cx).is_focused(window);
         if self.find.field.as_ref().is_some_and(|(e, _)| focused(e, cx)) {
             self.org.focus_next = Some(self.focus.clone());

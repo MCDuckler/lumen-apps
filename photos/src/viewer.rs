@@ -266,6 +266,10 @@ impl Photos {
                 self.sel = keep;
             }
         }
+        if self.board_active() {
+            let photos = self.sel.clone();
+            self.board_select_photos(&photos, cx);
+        }
         cx.notify();
     }
 
@@ -1027,6 +1031,7 @@ impl Photos {
             item(crate::PasteAdjustments).enabled(image && self.org.clipboard.is_some()),
             MenuItem::Separator,
             item(crate::AddToAlbum).enabled(!self.org.albums.is_empty()),
+            self.add_to_board_menu(),
             item(crate::Keywords),
             item_as(if it.hidden { "Unhide" } else { "Hide" }, crate::Hide),
             MenuItem::Separator,

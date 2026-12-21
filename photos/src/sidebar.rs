@@ -20,6 +20,7 @@ pub struct Counts {
 }
 
 impl Photos {
+
     fn scope_count(&mut self, s: Scope) -> Option<usize> {
         match s {
             Scope::Duplicates => self.org.dups.as_ref().map(|g| g.len()),
@@ -160,6 +161,47 @@ impl Photos {
                     }))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev, w, cx| this.album_menu(id, ev, w, cx)))
                     .on_click(cx.listener(move |this, _, _, cx| this.set_scope(Scope::Album(id), cx)));
+                body = body.child(row);
+            }
+        }
+
+        let add_board = div()
+            .id("new-board")
+            .mt(px(10.))
+            .mr(px(14.))
+            .size(px(20.))
+            .rounded(px(5.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgba(pal().hover)))
+            .child(symbol("list-add", 13., pal().text_dim))
+            .tooltip(lumen_ui::controls::tip(crate::commands::tip_text(&crate::NewBoard)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.new_board(cx)
+            }))
+            .into_any_element();
+        body = body.child(self.section("Boards", true, Some(add_board), cx));
+        if !self.folded("Boards") {
+            let boards: Vec<_> = self.boards.list.iter().filter(|b| b.album_id.is_none()).cloned().collect();
+            for (i, b) in boards.iter().enumerate() {
+                let id = b.id;
+                let current = self.scope == Scope::Board(id);
+                let icon = match b.cover_id.as_deref().and_then(|c| self.lib.get(c)).cloned().and_then(|it| self.thumbs.get(&it, (18.0 * scale) as u32)) {
+                    Some(t) => img(t).size(px(18.)).rounded(px(4.)).object_fit(ObjectFit::Cover).into_any_element(),
+                    None => symbol("board-frame", 16., if current { pal().accent } else { pal().text_dim }),
+                };
+                let row = chrome::sidebar_item_with(("board", i), icon, b.name.clone(), current)
+                    .child(count_label((b.photos > 0).then_some(b.photos)))
+                    .drag_over::<organize::Dragged>(|s, _, _, _| s.bg(rgba(pal().accent_drop)))
+                    .on_drop(cx.listener(move |this, d: &organize::Dragged, _, cx| {
+                        let ids = d.ids.borrow().clone();
+                        this.add_photos_to_board(id, ids, cx);
+                    }))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, w, cx| this.board_row_menu(id, ev.position, w, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_scope(Scope::Board(id), cx)));
                 body = body.child(row);
             }
         }

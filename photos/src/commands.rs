@@ -27,6 +27,7 @@ pub const GROUPS: &[&str] = &["File", "Edit", "Photo", "View", "Album", "Go"];
 pub static COMMANDS: &[Cmd] = &[
     // File
     cmd!(NewAlbum, "New Album with Selection…", "File", ["ctrl-n"]),
+    cmd!(NewBoard, "New Board", "File", ["ctrl-alt-n"]),
     cmd!(ExportPhotos, "Export…", "File", ["ctrl-shift-e"]),
     cmd!(ShowInFiles, "Show in Files", "File", []),
     cmd!(OpenDefault, "Open in Default App", "File", []),
@@ -88,6 +89,7 @@ pub static COMMANDS: &[Cmd] = &[
     cmd!(LevelMonths, "Months", "View", ["ctrl-2"]),
     cmd!(LevelAll, "All Photos", "View", ["ctrl-3"]),
     cmd!(ToggleArrange, "Square / Justified Grid", "View", ["ctrl-j"]),
+    cmd!(ToggleBoard, "Album as Board", "View", ["ctrl-4"]),
     cmd!(ToggleRatings, "Show Ratings on Tiles", "View", []),
     cmd!(ToggleStacks, "Stack Bursts", "View", []),
     cmd!(ShowActivity, "Background Activity", "View", []),

@@ -46,6 +46,8 @@ pub enum Op {
     RecipeSwap { set: Vec<(String, Option<(Value, Option<i64>)>)>, other: Vec<(String, Option<(Value, Option<i64>)>)> },
     /// Capture dates moved by this many seconds.
     ShiftDates(Vec<String>, i64),
+    /// Board items set to these states (None = not on the board).
+    Board { board: i64, items: Vec<(String, Option<crate::board::Item>)> },
 }
 
 /// Recipe fields that belong to one photo (its framing and output): never copied.
@@ -69,6 +71,7 @@ impl Op {
             Op::Keyword { .. } => "Add Keyword",
             Op::Caption(_) => "Caption",
             Op::RecipeSwap { .. } => "Film Change",
+            Op::Board { .. } => "Board Change",
         }
     }
 }
@@ -98,6 +101,8 @@ pub struct Toast {
 pub enum Sheet {
     NewAlbum { input: Entity<TextInput>, ids: Vec<String>, _sub: Subscription },
     Rename { album: i64, input: Entity<TextInput>, _sub: Subscription },
+    RenameBoard { board: i64, input: Entity<TextInput>, _sub: Subscription },
+    ConfirmDeleteBoard { board: i64 },
     ConfirmDelete { album: i64 },
     Picker { ids: Vec<String> },
     Export { ids: Vec<String> },
@@ -151,6 +156,7 @@ impl Photos {
     pub fn place_name(&self) -> String {
         match self.scope {
             Scope::Album(id) => self.album(id).map(|a| a.name.clone()).unwrap_or_else(|| "Album".into()),
+            Scope::Board(id) => self.board_name(id),
             s => s.name().to_string(),
         }
     }
@@ -287,6 +293,10 @@ impl Photos {
     /// Makes the change `op` describes (locally at once, then on the server) and returns the op
     /// that takes it back.
     pub fn apply_op(&mut self, op: Op, cx: &mut Context<Self>) -> Op {
+        let op = match op {
+            Op::Board { board, items } => return self.apply_board_op(board, items, cx),
+            op => op,
+        };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
         let inv = match &op {
             Op::Rating(p) => Op::Rating(p.iter().filter_map(|(id, _)| Some((id.clone(), self.lib.get(id)?.rating))).collect()),
@@ -302,6 +312,7 @@ impl Photos {
             Op::Keyword { ids, keyword, add } => Op::Keyword { ids: ids.clone(), keyword: keyword.clone(), add: !add },
             Op::Caption(p) => Op::Caption(p.iter().filter_map(|(id, _)| Some((id.clone(), self.lib.get(id)?.caption.clone()))).collect()),
             Op::RecipeSwap { set, other } => Op::RecipeSwap { set: other.clone(), other: set.clone() },
+            Op::Board { .. } => unreachable!(),
         };
         // locally
         let lib = &mut self.lib;
@@ -323,7 +334,7 @@ impl Photos {
             }
             // A quarter turn swaps the tile's sides now; the server's edit brings the rest.
             Op::Rotate(ids, d) if d % 180 != 0 => ids.iter().for_each(|id| lib.edit(id, |it| std::mem::swap(&mut it.w, &mut it.h))),
-            Op::Rotate(..) | Op::Recipes { .. } | Op::RecipeSwap { .. } => {}
+            Op::Rotate(..) | Op::Recipes { .. } | Op::RecipeSwap { .. } | Op::Board { .. } => {}
             Op::Keyword { ids, keyword, add } => ids.iter().for_each(|id| {
                 lib.edit(id, |it| {
                     let k = keyword.to_lowercase();
@@ -375,6 +386,7 @@ impl Photos {
                     groups.into_iter().try_for_each(|(c, ids)| api::set_meta(&ids, Some(c.as_deref().unwrap_or("")), &[], &[]))
                 }
                 Op::AlbumRemove(a, ids) => api::album_remove(*a, ids),
+                Op::Board { .. } => Ok(()),
                 Op::ShiftDates(ids, s) => api::shift_dates(ids, Some(*s)),
                 Op::Rotate(ids, d) => ids.iter().try_for_each(|id| {
                     let (mut r, preset) = api::get_edit(id)?.unwrap_or((serde_json::json!({}), None));
@@ -688,6 +700,11 @@ impl Photos {
                 let text = input.read(cx).text().to_string();
                 self.set_keyword(ids, &text, true, cx);
             }
+            Sheet::RenameBoard { board, input, .. } => {
+                let name = input.read(cx).text().to_string();
+                self.rename_board(board, name, cx);
+            }
+            Sheet::ConfirmDeleteBoard { board } => self.delete_board(board, cx),
             Sheet::Rename { album, input, .. } => {
                 let name = input.read(cx).text().trim().to_string();
                 if name.is_empty() || self.album(album).is_some_and(|a| a.name == name) {
@@ -774,6 +791,7 @@ impl Photos {
                 MenuItem::Separator,
                 item(AddToAlbum).enabled(!self.org.albums.is_empty()),
                 item(NewAlbum),
+                self.add_to_board_menu(),
             ]);
             if in_album {
                 items.push(item(RemoveFromAlbum).key("Delete"));
@@ -796,6 +814,29 @@ impl Photos {
             items.extend([MenuItem::Separator, if in_album { item_as(label, TrashForce) } else { item_as(label, Trash) }]);
         }
         lumen_ui::menu::open(window, at, items, cx);
+    }
+
+    pub fn board_row_menu(&mut self, board: i64, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let items = vec![
+            MenuItem::new("Open", crate::board::view::OpenBoard(board)),
+            MenuItem::new("Rename Board…", crate::board::view::BoardRowCmd(board, 0)),
+            MenuItem::Separator,
+            MenuItem::new("Delete Board…", crate::board::view::BoardRowCmd(board, 1)),
+        ];
+        lumen_ui::menu::open(window, at, items, cx);
+    }
+
+    pub fn start_rename_board(&mut self, board: i64, cx: &mut Context<Self>) {
+        let name = self.board_name(board);
+        let input = cx.new(|cx| TextInput::new(name, "Board name", cx));
+        let sub = cx.subscribe(&input, |this, _, ev: &InputEvent, cx| match ev {
+            InputEvent::Submit => this.sheet_confirm(cx),
+            InputEvent::Cancel => this.close_sheet(cx),
+            InputEvent::Changed => {}
+        });
+        self.org.focus_next = Some(input.read(cx).focus_handle(cx));
+        self.org.sheet = Some(Sheet::RenameBoard { board, input, _sub: sub });
+        cx.notify();
     }
 
     pub fn album_menu(&mut self, album: i64, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -892,6 +933,13 @@ impl Photos {
                 false,
             ),
             Sheet::Rename { input, .. } => ("Rename Album".into(), input.clone().into_any_element(), "Rename", false),
+            Sheet::RenameBoard { input, .. } => ("Rename Board".into(), input.clone().into_any_element(), "Rename", false),
+            Sheet::ConfirmDeleteBoard { board } => (
+                format!("Delete “{}”?", self.board_name(*board)).into(),
+                div().w(px(360.)).text_size(px(13.)).text_color(rgb(pal().text_dim)).child("The board and its notes go; the photos on it stay in the library and their albums.").into_any_element(),
+                "Delete Board",
+                true,
+            ),
             Sheet::PresetName { preset, input, .. } => (
                 if preset.is_some() { "Rename Preset".into() } else { "Save as Preset".into() },
                 div()
@@ -1142,6 +1190,12 @@ impl Dragged {
 
 pub struct DragPreview {
     label: String,
+}
+
+impl DragPreview {
+    pub fn new(label: String) -> DragPreview {
+        DragPreview { label }
+    }
 }
 
 impl Render for DragPreview {

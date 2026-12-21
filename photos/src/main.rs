@@ -3,6 +3,7 @@
 //! Plans: ../plans/photos.md (built phases), ../plans/photos-complete.md (parity + UI revision). The look and window frame come from lumen-ui.
 
 mod activity;
+mod board;
 mod dev;
 mod batch_film;
 mod compare;
@@ -48,7 +49,7 @@ actions!(
         ExportPhotos, CopyPhotos, SetWallpaper, OpenDefault, PublishAlbum, CopyGalleryLink, OpenGallery, SyncGallery,
         GalleryQr, Unpublish, Search, Keywords, ToggleRatings, ToggleSidebar, ShowShortcuts, GoBack, GoForward,
         ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, SplitEdit, EditInWeb, CropMode, LooksMode, ConvertLutsToFilm, UndoFilmConversion, AdjustDates, ToggleStacks, CycleFrame, ShowActivity, ComparePhotos, ShowSimilar, KeepOnlyInBurst,
-        PresetApply, PresetUpdate, PresetApplyLinked, PresetRename, PresetDelete
+        PresetApply, PresetUpdate, PresetApplyLinked, PresetRename, PresetDelete, ToggleBoard, NewBoard
     ]
 );
 
@@ -183,6 +184,8 @@ pub struct Photos {
     back: Vec<Scope>,
     forward: Vec<Scope>,
     tx: futures::channel::mpsc::UnboundedSender<Msg>,
+    /// Boards (Freeform-style canvases): the sidebar's list and the open one.
+    pub boards: board::view::Boards,
 }
 
 impl Photos {
@@ -260,6 +263,7 @@ impl Photos {
             back: Vec::new(),
             forward: Vec::new(),
             tx,
+            boards: Default::default(),
         };
         // Messages from the workers and the event stream, applied on the UI thread.
         cx.spawn(async move |this, cx| {
@@ -368,6 +372,7 @@ impl Photos {
             }
             let since = this.update(cx, |t, cx| {
                 t.load_albums(cx);
+                t.load_boards(cx);
                 t.load_galleries(cx);
                 t.load_keywords(cx);
                 t.lib.head
@@ -491,6 +496,7 @@ impl Photos {
             return;
         }
         self.album_changes(&rows, cx);
+        self.board_changes(&rows, cx);
         self.edit_changed_elsewhere(&rows, cx);
         let follow = self.lib.apply(&rows);
         self.view_dirty = true;
@@ -522,8 +528,25 @@ impl Photos {
         }
         self.view_dirty = false;
         self.group_keys = None;
+        // the board shows: its photos in reading order are what the viewer walks through
+        if let Some(order) = self.board_view_order() {
+            self.view = order;
+            self.unfiltered = self.view.clone();
+            self.view_gen += 1;
+            let shown: HashSet<&str> = self.view.iter().map(|&i| self.lib.items[i].id.as_str()).collect();
+            self.sel.retain(|id| shown.contains(id.as_str()));
+            if self.cursor.is_some_and(|c| c >= self.view.len()) {
+                self.cursor = None;
+            }
+            self.cards = Vec::new();
+            self.layout_key = None;
+            self.sync_viewer();
+            return;
+        }
+        let manual = matches!(self.scope, Scope::Album(a) if self.album(a).and_then(|x| x.order_mode.as_deref()) == Some("manual"));
         self.view = match self.scope {
-            Scope::Album(id) => self.org.members.get(&id).map(|m| self.lib.view_members(self.scope, m, false, self.source)).unwrap_or_default(),
+            Scope::Album(id) => self.org.members.get(&id).map(|m| self.lib.view_members(self.scope, m, manual, self.source)).unwrap_or_default(),
+            Scope::Board(_) => Vec::new(),
             Scope::Duplicates => {
                 let groups = self.org.dups.clone().unwrap_or_default();
                 let flat: Vec<String> = groups.iter().flatten().cloned().collect();
@@ -557,7 +580,7 @@ impl Photos {
             }
         }
         // the collections with their own grouping keep their order
-        if !matches!(self.scope, Scope::Duplicates | Scope::Imported) {
+        if !matches!(self.scope, Scope::Duplicates | Scope::Imported) && !(manual && self.sort == browse::Sort::Newest) {
             if let Some(keys) = browse::order(&self.lib.items, &mut self.view, self.sort) {
                 self.group_keys = Some(keys);
             }
@@ -800,10 +823,14 @@ impl Photos {
 
     /// Shows `s` without touching the back/forward history.
     fn go_to(&mut self, s: Scope, cx: &mut Context<Self>) {
+        if self.board_open() {
+            self.close_board(cx);
+        }
         self.scope = s;
         self.viewer = None;
         self.sel_before_viewer = None;
         match s {
+            Scope::Board(id) => self.open_board(Some(id), None, cx),
             Scope::Album(id) if !self.org.members.contains_key(&id) => self.load_members(id, cx),
             Scope::Duplicates => self.load_duplicates(cx),
             Scope::Imported => self.load_imports(cx),
@@ -1629,6 +1656,12 @@ impl Photos {
     fn on_set_filter(&mut self, a: &browse::SetFilter, _: &mut Window, cx: &mut Context<Self>) {
         self.set_filter(a.0.clone(), cx)
     }
+    fn on_toggle_board(&mut self, _: &ToggleBoard, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_album_board(cx)
+    }
+    fn on_new_board(&mut self, _: &NewBoard, _: &mut Window, cx: &mut Context<Self>) {
+        self.new_board(cx)
+    }
     fn on_close(&mut self, _: &Close, window: &mut Window, _: &mut Context<Self>) {
         settings::save(&self.settings());
         window.remove_window();
@@ -1650,6 +1683,7 @@ fn main() {
     let (w, h) = saved.size;
     lumen_ui::app::application().run(move |cx: &mut App| {
         commands::bind_keys(cx);
+        board::view::bind_keys(cx);
         lumen_ui::app::init(cx);
         lumen_ui::menu::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());

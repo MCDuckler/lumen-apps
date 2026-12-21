@@ -59,7 +59,7 @@ pub fn reveal(dir: &Path) {
 }
 
 /// `dir/name`, or `dir/name 2.ext` … when taken.
-fn unique(dir: &Path, name: &str) -> PathBuf {
+pub(crate) fn unique(dir: &Path, name: &str) -> PathBuf {
     let p = dir.join(name);
     if !p.exists() {
         return p;
@@ -611,7 +611,7 @@ fn copy_work(items: &[(String, Option<PathBuf>, bool)]) -> Result<(), String> {
     wl_copy("text/uri-list", uris.as_bytes())
 }
 
-fn wl_copy(mime: &str, data: &[u8]) -> Result<(), String> {
+pub(crate) fn wl_copy(mime: &str, data: &[u8]) -> Result<(), String> {
     use std::io::Write;
     let mut c = Command::new("wl-copy").args(["--type", mime]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("wl-copy: {e}"))?;
     c.stdin.take().ok_or("wl-copy")?.write_all(data).map_err(|e| e.to_string())?;

@@ -132,6 +132,27 @@ impl Photos {
                         });
                         continue;
                     }
+                    // "scope:album:ID" / "scope:board:ID" / "scope:library" go there
+                    "scope" => {
+                        let a = arg.to_string();
+                        let _ = _this.update(cx, |t, cx| {
+                            let mut it = a.split(':');
+                            let s = match (it.next(), it.next().and_then(|n| n.parse::<i64>().ok())) {
+                                (Some("album"), Some(id)) => crate::library::Scope::Album(id),
+                                (Some("board"), Some(id)) => crate::library::Scope::Board(id),
+                                _ => crate::library::Scope::Library,
+                            };
+                            t.set_scope(s, cx);
+                        });
+                        continue;
+                    }
+                    // "board:NAME" runs a board command (toggle, fit, placeall, sort0…3, arrange0…4,
+                    // order, frames2albums, tray, minimap, selectall, delete, group, undo)
+                    "board" => {
+                        let a = arg.to_string();
+                        let _ = _this.update(cx, |t, cx| t.dev_board(&a, cx));
+                        continue;
+                    }
                     // "retry" presses the notice's Retry button
                     "retry" => {
                         let _ = _this.update(cx, |t, cx| t.retry_notice(cx));

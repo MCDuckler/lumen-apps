@@ -62,6 +62,24 @@ impl Photos {
                 ),
             ),
         };
+        if let Scope::Album(_) = self.scope {
+            let on = self.board_active() as usize;
+            tb = tb.child(lumen_ui::controls::segmented_text(
+                "album-mode",
+                &["Grid", "Board"],
+                58.,
+                on,
+                {
+                    let l = cx.listener(|this: &mut Photos, i: &usize, _, cx| {
+                        if (*i == 1) != this.board_active() {
+                            this.toggle_album_board(cx);
+                        }
+                    });
+                    move |i, w: &mut Window, cx: &mut gpui::App| l(&i, w, cx)
+                },
+                window,
+            ));
+        }
         if self.scope == Scope::Library {
             tb = tb.child(lumen_ui::controls::segmented_text(
                 "level",
@@ -110,6 +128,14 @@ impl Photos {
     /// Layout, library scope, ratings, zoom, sidebar.
     pub fn view_menu(&mut self, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let mut items = Vec::new();
+        if self.board_active() {
+            items.extend(self.board_menu_items());
+            items.extend([MenuItem::Separator, commands::item(crate::ToggleRatings).checked(self.show_ratings), commands::item(crate::ToggleSidebar).checked(self.sidebar_shown()), commands::item(crate::ShowShortcuts)]);
+            return lumen_ui::menu::open(window, at, items, cx);
+        }
+        if matches!(self.scope, Scope::Album(_)) {
+            items.extend([commands::item(crate::ToggleBoard), MenuItem::Separator]);
+        }
         if self.scope == Scope::Library {
             items.extend([
                 commands::item(crate::LevelYears).checked(self.level == Level::Years),
@@ -174,6 +200,23 @@ impl Photos {
             Status::Loading(n) => return format!("Loading the library… {}", group(*n)),
             Status::Offline(_) if self.lib.items.is_empty() => return "Offline".into(),
             _ => {}
+        }
+        if self.board_active() && self.viewer.is_none() {
+            let on = self.view.len();
+            let mut s = format!("{} on the board", group(on));
+            if !self.sel.is_empty() {
+                s = format!("{} of {s} selected", group(self.sel.len()));
+            }
+            let left = self.board_unplaced().len();
+            if left > 0 {
+                s.push_str(&format!(" · {} not placed", group(left)));
+            }
+            if let Scope::Album(a) = self.scope {
+                if self.album(a).and_then(|x| x.order_mode.as_deref()) == Some("manual") {
+                    s.push_str(" · album in board order");
+                }
+            }
+            return s;
         }
         if let Some(v) = &self.viewer {
             let dims = self.lib.get(&v.id).and_then(|i| Some(format!(" · {} × {}", i.w?, i.h?))).unwrap_or_default();
