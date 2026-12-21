@@ -439,6 +439,34 @@ pub fn reading_order(m: &Model) -> Vec<String> {
     out
 }
 
+/// Frames with a title and photos (deep, in reading order, each once) that `want` takes.
+/// Frames of the same name count as one.
+pub fn titled_frames(m: &Model, want: impl Fn(&str) -> bool) -> Vec<(String, Vec<String>)> {
+    let order = reading_order(m);
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for f in order.iter().filter(|id| want(id)).filter_map(|id| m.get(id)).filter(|f| f.kind == Kind::Frame) {
+        let title = f.text().trim().to_string();
+        let kids: HashSet<String> = m.with_children(&HashSet::from([f.id.clone()])).into_iter().collect();
+        let photos: Vec<String> = order.iter().filter(|id| kids.contains(*id)).filter_map(|id| m.get(id)?.photo_id.clone()).collect();
+        if title.is_empty() || photos.is_empty() {
+            continue;
+        }
+        let at = match out.iter().position(|(t, _)| t.to_lowercase() == title.to_lowercase()) {
+            Some(i) => i,
+            None => {
+                out.push((title, Vec::new()));
+                out.len() - 1
+            }
+        };
+        for p in photos {
+            if !out[at].1.contains(&p) {
+                out[at].1.push(p);
+            }
+        }
+    }
+    out
+}
+
 /// Groups items into rows (by vertical overlap of their middle half) and sorts each row by x.
 fn rows<'a>(items: &[&'a Item]) -> Vec<Vec<&'a Item>> {
     let mut sorted: Vec<&Item> = items.to_vec();
@@ -766,6 +794,26 @@ mod tests {
         a.parent = Some("gone".into());
         let m = Model::new(vec![a, photo("b", 50.0, 0.0, 10.0, 10.0)]);
         assert_eq!(reading_order(&m), ["a", "b"]);
+    }
+
+    #[test]
+    fn frames_of_one_name_make_one_album() {
+        let mut items = vec![frame("f", 0.0, 0.0, 400.0, 400.0), frame("g", 0.0, 500.0, 400.0, 400.0), frame("n", 0.0, 1000.0, 400.0, 400.0), frame("e", 0.0, 1500.0, 90.0, 90.0)];
+        items[0].set_text("Best");
+        items[1].set_text(" best ");
+        items[3].set_text("Empty");
+        for (id, y, par) in [("a", 10.0, "f"), ("b", 510.0, "g"), ("c", 1010.0, "n")] {
+            let mut p = photo(id, 10.0, y, 50.0, 50.0);
+            p.parent = Some(par.into());
+            items.push(p);
+        }
+        let mut again = photo("a2", 100.0, 510.0, 50.0, 50.0);
+        again.photo_id = Some("pa".into());
+        again.parent = Some("g".into());
+        items.push(again);
+        let m = Model::new(items);
+        assert_eq!(titled_frames(&m, |_| true), vec![("Best".to_string(), vec!["pa".to_string(), "pb".to_string()])]);
+        assert_eq!(titled_frames(&m, |id| id == "f"), vec![("Best".to_string(), vec!["pa".to_string()])]);
     }
 
     #[test]

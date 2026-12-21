@@ -363,6 +363,16 @@ fn arrow_head(a: (f32, f32), b: (f32, f32), len: f32) -> Vec<(f32, f32)> {
     vec![b, l, r]
 }
 
+/// An album a frame would make (`album` None) or add to, with the photos it doesn't have yet.
+#[derive(Debug, Clone)]
+pub struct FrameAlbum {
+    pub title: String,
+    pub album: Option<i64>,
+    /// That album feeds an online gallery.
+    pub published: bool,
+    pub photos: Vec<String>,
+}
+
 impl Photos {
     // ------------------------------------------------------------------ open / close
 
@@ -1485,52 +1495,95 @@ impl Photos {
     }
 
     /// Every named frame becomes an album (or adds to the album of that name).
+    /// Asks before making albums: a frame named like an existing album (maybe a published one)
+    /// adds to that album.
     fn board_frames_to_albums(&mut self, cx: &mut Context<Self>) {
         let Some(v) = self.boards.open.as_ref() else { return };
-        let frames: Vec<&Item> = if v.sel.iter().any(|id| v.m.get(id).is_some_and(|i| i.kind == Kind::Frame)) {
-            v.selected_items().into_iter().filter(|i| i.kind == Kind::Frame).collect()
-        } else {
-            v.m.items.iter().filter(|i| i.kind == Kind::Frame).collect()
+        let picked: HashSet<&str> = v.selected_items().into_iter().filter(|i| i.kind == Kind::Frame).map(|i| i.id.as_str()).collect();
+        let frames = titled_frames(&v.m, |id| picked.is_empty() || picked.contains(id));
+        if frames.is_empty() {
+            return self.toast("Name a frame with photos in it (double-click its title) to make an album of it", false, cx);
+        }
+        let board = v.id;
+        cx.spawn(async move |this, cx| {
+            // asked fresh: only albums opened before have their members here
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let albums = api::albums()?;
+                    let mut jobs = Vec::new();
+                    for (title, mut photos) in frames {
+                        let a = albums.iter().find(|a| a.name.to_lowercase() == title.to_lowercase());
+                        if let Some(a) = a {
+                            let have: HashSet<String> = api::album_members(a.id)?.into_iter().collect();
+                            photos.retain(|p| !have.contains(p));
+                        }
+                        jobs.push(FrameAlbum { title, album: a.map(|a| a.id), published: a.is_some_and(|a| a.published > 0), photos });
+                    }
+                    Ok::<_, api::ApiError>(jobs)
+                })
+                .await;
+            let _ = this.update(cx, |t, cx| {
+                if t.org.sheet.is_some() || t.boards.open.as_ref().map(|v| v.id) != Some(board) {
+                    return;
+                }
+                match res {
+                    Err(e) => t.failed(format!("Couldn't look at the albums: {e}"), None, cx),
+                    Ok(jobs) if jobs.iter().all(|j| j.photos.is_empty()) => t.toast("The albums already have every photo in these frames", false, cx),
+                    Ok(jobs) => {
+                        t.org.sheet = Some(organize::Sheet::ConfirmFrameAlbums { jobs });
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// What the frames would do, one line per album.
+    pub fn frame_albums_body(&self, jobs: &[FrameAlbum]) -> AnyElement {
+        let line = |j: &FrameAlbum| {
+            let n = j.photos.len();
+            let photos = if n == 1 { "1 photo".to_string() } else { format!("{n} photos") };
+            let what = match j.album {
+                None => format!("new album, {photos}"),
+                Some(_) if n == 0 => "has them all already".to_string(),
+                Some(_) => format!("already exists, adds {photos}"),
+            };
+            div()
+                .flex()
+                .flex_col()
+                .child(div().text_size(px(13.)).text_color(rgb(pal().text)).truncate().child(j.title.clone()))
+                .child(div().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(what))
+                .when(j.published && n > 0, |d| d.child(div().text_size(px(12.)).text_color(rgb(0xff9f0a)).child("Published: its online gallery gets them too")))
         };
-        let mut jobs: Vec<(String, Option<i64>, Vec<String>)> = Vec::new();
-        let order = reading_order(&v.m);
-        for f in frames {
-            let title = f.text().trim().to_string();
-            if title.is_empty() {
-                continue;
-            }
-            let kids: HashSet<String> = v.m.with_children(&HashSet::from([f.id.clone()])).into_iter().collect();
-            let photos: Vec<String> = order.iter().filter(|id| kids.contains(*id)).filter_map(|id| v.m.get(id)?.photo_id.clone()).collect();
-            if photos.is_empty() {
-                continue;
-            }
-            let existing = self.org.albums.iter().find(|a| a.name.eq_ignore_ascii_case(&title)).map(|a| a.id);
-            jobs.push((title, existing, photos));
-        }
-        if jobs.is_empty() {
-            return self.toast("Name a frame (double-click its title) to make an album of it", false, cx);
-        }
-        let n = jobs.len();
+        div().id("frame-albums").w(px(360.)).max_h(px(320.)).overflow_y_scroll().flex().flex_col().gap(px(10.)).children(jobs.iter().map(line)).into_any_element()
+    }
+
+    pub fn make_frame_albums(&mut self, jobs: Vec<FrameAlbum>, cx: &mut Context<Self>) {
+        let jobs: Vec<FrameAlbum> = jobs.into_iter().filter(|j| !j.photos.is_empty()).collect();
+        let made = jobs.iter().filter(|j| j.album.is_none()).count();
+        let grown = jobs.len() - made;
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    for (title, existing, photos) in jobs {
-                        let id = match existing {
+                    for j in jobs {
+                        let id = match j.album {
                             Some(id) => id,
-                            None => api::create_album(&title)?.id,
+                            None => api::create_album(&j.title)?.id,
                         };
-                        api::album_add(id, &photos)?;
+                        api::album_add(id, &j.photos)?;
                     }
                     Ok::<(), api::ApiError>(())
                 })
                 .await;
-            let _ = this.update(cx, |t, cx| match res {
-                Ok(()) => {
-                    t.load_albums(cx);
-                    t.toast(format!("Made {n} album(s) from the frames"), false, cx);
+            let _ = this.update(cx, |t, cx| {
+                t.load_albums(cx);
+                match res {
+                    Ok(()) => t.toast(format!("From the frames: {made} new album(s), {grown} added to"), false, cx),
+                    Err(e) => t.failed(format!("Couldn't make the albums: {e}"), None, cx),
                 }
-                Err(e) => t.failed(format!("Couldn't make the albums: {e}"), None, cx),
             });
         })
         .detach();
@@ -2024,7 +2077,7 @@ impl Photos {
             Some(Kind::Frame) => {
                 items.push(actk("Rename Frame", "Ctrl+Enter", Cmd::EditText));
                 items.push(arrange);
-                items.push(act("Make Album from Frame", Cmd::FramesToAlbums));
+                items.push(act("Make Album from Frame…", Cmd::FramesToAlbums));
                 items.push(actk("Ungroup (Keep Contents)", "Ctrl+Shift+G", Cmd::Ungroup));
                 items.push(self.board_export_menu());
                 order(&mut items);
@@ -2069,7 +2122,7 @@ impl Photos {
                     items.push(act("Set Album Order from Board", Cmd::SetAlbumOrder));
                     items.push(act("Remove Unplaced Photos from Album", Cmd::RemoveUnplacedFromAlbum));
                 }
-                items.push(act("Make Albums from Frames", Cmd::FramesToAlbums));
+                items.push(act("Make Albums from Frames…", Cmd::FramesToAlbums));
                 items.push(MenuItem::Separator);
                 items.push(self.board_export_menu());
             }

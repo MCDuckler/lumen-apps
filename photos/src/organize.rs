@@ -103,6 +103,7 @@ pub enum Sheet {
     Rename { album: i64, input: Entity<TextInput>, _sub: Subscription },
     RenameBoard { board: i64, input: Entity<TextInput>, _sub: Subscription },
     ConfirmDeleteBoard { board: i64 },
+    ConfirmFrameAlbums { jobs: Vec<crate::board::view::FrameAlbum> },
     ConfirmDelete { album: i64 },
     Picker { ids: Vec<String> },
     Export { ids: Vec<String> },
@@ -705,6 +706,7 @@ impl Photos {
                 self.rename_board(board, name, cx);
             }
             Sheet::ConfirmDeleteBoard { board } => self.delete_board(board, cx),
+            Sheet::ConfirmFrameAlbums { jobs } => self.make_frame_albums(jobs, cx),
             Sheet::Rename { album, input, .. } => {
                 let name = input.read(cx).text().trim().to_string();
                 if name.is_empty() || self.album(album).is_some_and(|a| a.name == name) {
@@ -940,6 +942,7 @@ impl Photos {
                 "Delete Board",
                 true,
             ),
+            Sheet::ConfirmFrameAlbums { jobs } => ("Make Albums from Frames?".into(), self.frame_albums_body(jobs), "Make Albums", false),
             Sheet::PresetName { preset, input, .. } => (
                 if preset.is_some() { "Rename Preset".into() } else { "Save as Preset".into() },
                 div()
