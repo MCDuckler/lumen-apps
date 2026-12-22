@@ -289,7 +289,7 @@ pub struct Settings {
 
 impl Settings {
     fn new(page: Page, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| TextInput::new("", "Search", cx).bare());
+        let search = cx.new(|cx| TextInput::new("", "Search", cx).bare().search());
         let sub = cx.subscribe(&search, |this: &mut Settings, input, ev: &InputEvent, cx| match ev {
             InputEvent::Changed => {
                 this.query = input.read(cx).text().to_string();
@@ -476,7 +476,7 @@ impl Settings {
         }
         let ph = placeholder.to_string();
         let f = cx.new(|cx| {
-            let t = TextInput::new("", ph, cx);
+            let t = TextInput::new("", ph, cx).tab();
             if secret { t.secret() } else { t }
         });
         let sub = cx.subscribe(&f, move |this: &mut Settings, input, ev: &InputEvent, cx| {

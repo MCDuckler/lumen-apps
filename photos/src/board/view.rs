@@ -3042,7 +3042,7 @@ impl Photos {
         let Some(v) = self.boards.open.as_mut() else { return };
         v.outline = true;
         if v.find.is_none() {
-            let input = cx.new(|cx| TextInput::new("", "Find on board", cx));
+            let input = cx.new(|cx| TextInput::new("", "Find on board", cx).search());
             let sub = cx.subscribe(&input, |this, e, ev: &InputEvent, cx| match ev {
                 InputEvent::Changed => {
                     let q = e.read(cx).text().to_string();

@@ -34,7 +34,7 @@ impl Photos {
         }
         if self.find.field.is_none() {
             let hint = if self.in_albums() { "Search albums" } else { "Search: places, 2026, ★4, a7 iii, keyword…" };
-            let input = cx.new(|cx| TextInput::new("", hint, cx));
+            let input = cx.new(|cx| TextInput::new("", hint, cx).search());
             let sub = cx.subscribe(&input, |this, input, ev: &InputEvent, cx| match ev {
                 InputEvent::Changed => {
                     let q = input.read(cx).text().to_string();
