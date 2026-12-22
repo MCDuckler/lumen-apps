@@ -2952,6 +2952,7 @@ dependencies = [
 name = "lumen-status"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "libc",
  "serde_json",
  "zbus 5.19.0",

@@ -36,7 +36,10 @@ pub fn wifi(s: &mut Settings, window: &mut Window, cx: &mut Context<Settings>) -
         let sub = format!("Connected · {}{}", present::quality(w.strength), if band.is_empty() { String::new() } else { format!(" · {band}") });
         let iface = w.iface.clone();
         top.push(
-            row_icon(symbol(bars_symbol(w.strength), 18., pal().accent), w.ssid.clone(), sub, button("wifi-disconnect", "Disconnect", cx, move |_, _, _| cmd::wifi_disconnect(&iface)))
+            row_icon(symbol(bars_symbol(w.strength), 18., pal().accent), w.ssid.clone(), sub, state_or(s, "wifi-disconnect", button("wifi-disconnect", "Disconnect", cx, move |t, _, cx| {
+                let i = iface.clone();
+                t.run("wifi-disconnect", move || cmd::wifi_disconnect(&i), cx);
+            }).into_any_element()))
                 .into_any_element(),
         );
         if !w.ip.is_empty() {
@@ -58,7 +61,7 @@ pub fn wifi(s: &mut Settings, window: &mut Window, cx: &mut Context<Settings>) -
     }
     // Known networks in range and other networks.
     let (known, other): (Vec<_>, Vec<_>) = w.aps.iter().filter(|a| !a.active).partition(|a| a.known);
-    let net_rows = |list: Vec<&lumen_status::Ap>, s: &mut Settings, cx: &mut Context<Settings>| -> Vec<AnyElement> {
+    let mut net_rows = |list: Vec<&lumen_status::Ap>, s: &mut Settings, cx: &mut Context<Settings>| -> Vec<AnyElement> {
         let mut v = Vec::new();
         for a in list.into_iter().take(25) {
             let ssid = a.ssid.clone();
@@ -68,7 +71,7 @@ pub fn wifi(s: &mut Settings, window: &mut Window, cx: &mut Context<Settings>) -
                 &key,
                 div().flex().items_center().gap(px(6.)).when(a.secure, |d| d.child(symbol("changes-prevent", 12., pal().text_dim))).child(symbol(bars_symbol(a.strength), 16., pal().text)).into_any_element(),
             );
-            let (secure, known) = (a.secure, a.known);
+            let (secure, known, enterprise) = (a.secure, a.known, a.enterprise);
             let id = gpui::SharedString::from(format!("ap-{ssid}"));
             v.push(
                 clickable(id, row_sub(ssid.clone(), if known { "Known network" } else { "" }, trail))
@@ -78,7 +81,8 @@ pub fn wifi(s: &mut Settings, window: &mut Window, cx: &mut Context<Settings>) -
                             t.run(format!("join:{ssid}"), move || cmd::con_up(&s2).or_else(|_| cmd::wifi_join(&s2, None)), cx);
                         } else {
                             t.join = Some(ssid.clone());
-                            let f = t.field("wifi-password", "Password", true, cx);
+                            t.join_eap = enterprise;
+                            let f = t.field(if enterprise { "eap-user" } else { "wifi-password" }, if enterprise { "Username" } else { "Password" }, !enterprise, cx);
                             f.update(cx, |i, cx| i.set_text("", cx));
                             let fh = f.read(cx).focus_handle(cx);
                             window.focus(&fh, cx);
@@ -87,7 +91,9 @@ pub fn wifi(s: &mut Settings, window: &mut Window, cx: &mut Context<Settings>) -
                     }))
                     .into_any_element(),
             );
-            if s.join.as_deref() == Some(a.ssid.as_str()) {
+            if s.join.as_deref() == Some(a.ssid.as_str()) && s.join_eap {
+                v.push(eap_sheet(s, window, cx));
+            } else if s.join.as_deref() == Some(a.ssid.as_str()) {
                 let f = s.field("wifi-password", "Password", true, cx);
                 v.push(
                     div()
@@ -111,7 +117,7 @@ pub fn wifi(s: &mut Settings, window: &mut Window, cx: &mut Context<Settings>) -
     }
     let o = net_rows(other, s, cx);
     col = col.child(section("Other Networks"));
-    col = col.child(if o.is_empty() && w.aps.is_empty() { rows(vec![row("Looking for networks…", busy()).into_any_element()]) } else if o.is_empty() { rows(vec![row("No other networks", none()).into_any_element()]) } else { rows(o) });
+    col = col.child(if o.is_empty() && w.aps.is_empty() && !w.scanned { rows(vec![row("Looking for networks…", busy()).into_any_element()]) } else if w.aps.is_empty() { rows(vec![row_sub("No networks found", "Still looking; networks in range show up here.", busy()).into_any_element()]) } else if o.is_empty() { rows(vec![row("No other networks", none()).into_any_element()]) } else { rows(o) });
     // Hidden network.
     let ssid_f = s.field("hidden-ssid", "Network name", false, cx);
     let pw_f = s.field("hidden-password", "Password (optional)", true, cx);
@@ -132,16 +138,24 @@ pub fn wifi(s: &mut Settings, window: &mut Window, cx: &mut Context<Settings>) -
         let mut v = Vec::new();
         for sv in w.saved.iter().take(40) {
             let (uuid, uuid2) = (sv.uuid.clone(), sv.uuid.clone());
+            let key = format!("saved:{}", sv.uuid);
             v.push(
                 row_sub(
                     sv.id.clone(),
                     if sv.autoconnect { "Joins automatically" } else { "Asks before joining" },
-                    div()
+                    state_or(s, &key, div()
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(toggle(format!("auto-{}", sv.uuid), sv.autoconnect, window, cx, move |_, on, _| cmd::con_set(&uuid, "connection.autoconnect", if on { "yes" } else { "no" })))
-                        .child(button(format!("forget-{}", sv.uuid), "Forget", cx, move |_, _, _| cmd::con_forget(&uuid2))),
+                        .child(toggle(format!("auto-{}", sv.uuid), sv.autoconnect, window, cx, move |t, on, cx| {
+                            let u = uuid.clone();
+                            t.run(format!("saved:{u}"), move || cmd::con_set(&u, "connection.autoconnect", if on { "yes" } else { "no" }), cx);
+                        }))
+                        .child(button(format!("forget-{}", sv.uuid), "Forget", cx, move |t, _, cx| {
+                            let u = uuid2.clone();
+                            t.run(format!("saved:{u}"), move || cmd::con_forget(&u), cx);
+                        }))
+                        .into_any_element()),
                 )
                 .into_any_element(),
             );
@@ -151,7 +165,49 @@ pub fn wifi(s: &mut Settings, window: &mut Window, cx: &mut Context<Settings>) -
     col.into_any_element()
 }
 
+/// Username, password, method and certificate for a WPA-Enterprise network (eduroam…).
+fn eap_sheet(s: &mut Settings, window: &mut Window, cx: &mut Context<Settings>) -> AnyElement {
+    let user = s.field("eap-user", "Username (e.g. name@uni.de)", false, cx);
+    let pw = s.field("eap-password", "Password", true, cx);
+    let ca = s.field("eap-ca", "Optional: /path/to/ca.pem", false, cx);
+    let sel = usize::from(s.eap_ttls);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .px(px(12.))
+        .py(px(8.))
+        .child(row("Username", field_box(user, 220.)).px(px(0.)))
+        .child(row("Password", field_box(pw, 220.)).px(px(0.)))
+        .child(row_sub("Method", "Your university's IT page names it; PEAP is the most common", seg("eap-method", &["PEAP", "TTLS"], sel, window, cx, |t, i, _| t.eap_ttls = i == 1)).px(px(0.)))
+        .child(row_sub("CA certificate", "Without it, a fake network with the same name could catch your password", field_box(ca, 220.)).px(px(0.)))
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap(px(8.))
+                .child(button("join-cancel", "Cancel", cx, |t, _, _| t.join = None))
+                .child(prominent("join-ok", "Join", cx, |t, _, cx| t.join_enterprise(cx))),
+        )
+        .into_any_element()
+}
+
 impl Settings {
+    /// Joins the WPA-Enterprise network whose sheet is open.
+    pub fn join_enterprise(&mut self, cx: &mut Context<Settings>) {
+        let user = self.field_text("eap-user", cx).trim().to_string();
+        let pw = self.field_text("eap-password", cx);
+        if user.is_empty() || pw.is_empty() {
+            return;
+        }
+        let Some(ssid) = self.join.take() else { return };
+        let ca = self.field_text("eap-ca", cx).trim().to_string();
+        let method = if self.eap_ttls { "ttls" } else { "peap" };
+        self.set_field("eap-password", "", cx);
+        let s2 = ssid.clone();
+        self.run(format!("join:{ssid}"), move || cmd::wifi_join_enterprise(&s2, method, &user, &pw, (!ca.is_empty()).then_some(ca.as_str())), cx);
+    }
+
     pub fn join_with_password(&mut self, cx: &mut Context<Settings>) {
         let Some(ssid) = self.join.take() else { return };
         let pw = self.field_text("wifi-password", cx);
@@ -165,7 +221,9 @@ impl Settings {
         use lumen_ui::input::InputEvent;
         match (name, ev) {
             ("wifi-password", InputEvent::Submit) => self.join_with_password(cx),
-            ("wifi-password", InputEvent::Cancel) => self.join = None,
+            ("wifi-password" | "eap-user" | "eap-password" | "eap-ca", InputEvent::Cancel) => self.join = None,
+            ("eap-user" | "eap-password" | "eap-ca", InputEvent::Submit) => self.join_enterprise(cx),
+            ("bt-code", InputEvent::Submit) => self.bt_send_code(cx),
             ("device-name", InputEvent::Submit) => {
                 let n = text.trim().to_string();
                 if !n.is_empty() {
@@ -174,7 +232,12 @@ impl Settings {
                 }
             }
             ("airdrop-name", InputEvent::Submit) => self.conf.set("airdrop_name", text.trim()),
-            ("bt-name", InputEvent::Submit) => cmd::bt_alias(text.trim()),
+            ("bt-name", InputEvent::Submit) => {
+                let n = text.trim().to_string();
+                if !n.is_empty() {
+                    self.run("bt-name", move || cmd::bt_alias(&n), cx);
+                }
+            }
             ("vpn-file", InputEvent::Submit) => {
                 let p = text.trim().to_string();
                 self.run("vpn-import", move || cmd::vpn_import(&p), cx);
@@ -233,10 +296,13 @@ pub fn network(s: &mut Settings, window: &mut Window, cx: &mut Context<Settings>
                     if v {
                         t.run(format!("vpn:{k}"), move || cmd::con_up(&k), cx);
                     } else {
-                        cmd::con_down(&k);
+                        t.run(format!("vpn:{k}"), move || cmd::con_down(&k), cx);
                     }
                 }))
-                .when(!uuid.is_empty(), |d| d.child(button(format!("vpn-del-{key}"), "Remove", cx, move |_, _, _| cmd::con_forget(&k2))))
+                .when(!uuid.is_empty(), |d| d.child(button(format!("vpn-del-{key}"), "Remove", cx, move |t, _, cx| {
+                    let k = k2.clone();
+                    t.run(format!("vpn:{k}"), move || cmd::con_forget(&k), cx);
+                })))
                 .into_any_element()))
             .into_any_element(),
         );
@@ -285,7 +351,7 @@ pub fn bluetooth(s: &mut Settings, window: &mut Window, cx: &mut Context<Setting
             cmd::bt_power(v);
         }))
         .into_any_element(),
-        row_sub("Name", "How other devices see this computer (Enter to save)", field_box(name_f, 200.)).into_any_element(),
+        row_sub("Name", "How other devices see this computer (Enter to save)", div().flex().items_center().gap(px(6.)).child(field_box(name_f, 200.)).child(state_or(s, "bt-name", none()))).into_any_element(),
     ]));
     if !on {
         return col.into_any_element();
@@ -315,12 +381,15 @@ pub fn bluetooth(s: &mut Settings, window: &mut Window, cx: &mut Context<Setting
                         .child(button(format!("bt-c-{}", d.mac), if connected { "Disconnect" } else { "Connect" }, cx, move |t, _, cx| {
                             let m = mac.clone();
                             if connected {
-                                cmd::bt_disconnect(&m);
+                                t.run(format!("bt:{m}"), move || cmd::bt_disconnect(&m), cx);
                             } else {
                                 t.run(format!("bt:{m}"), move || cmd::bt_connect(&m), cx);
                             }
                         }))
-                        .child(button(format!("bt-f-{}", mac3), "Forget", cx, move |_, _, _| cmd::bt_forget(&mac2)))
+                        .child(button(format!("bt-f-{}", mac3), "Forget", cx, move |t, _, cx| {
+                            let m = mac2.clone();
+                            t.run(format!("bt:{m}"), move || cmd::bt_forget(&m), cx);
+                        }))
                         .into_any_element(),
                 ),
             )
@@ -334,19 +403,79 @@ pub fn bluetooth(s: &mut Settings, window: &mut Window, cx: &mut Context<Setting
     let nearby: Vec<_> = bt.devices.iter().filter(|d| !d.paired).cloned().collect();
     let mut n = Vec::new();
     for d in &nearby {
-        let mac = d.mac.clone();
+        let (mac, path) = (d.mac.clone(), d.path.clone());
         let key = format!("bt:{}", d.mac);
         n.push(
             row_icon(symbol(bt_symbol(&d.icon), 18., pal().text_dim), d.name.clone(), d.rssi.map(|r| if r > -60 { "Nearby" } else { "In range" }).unwrap_or(""), state_or(s, &key, button(format!("bt-p-{}", d.mac), "Connect", cx, move |t, _, cx| {
-                let m = mac.clone();
-                t.run(format!("bt:{m}"), move || cmd::bt_pair(&m), cx);
+                let (m, p) = (mac.clone(), path.clone());
+                // Through the in-app agent (PIN / passkey / confirm sheets); bluetoothctl
+                // when it couldn't register (dry runs, no BlueZ agent manager).
+                match t.bt_agent.clone() {
+                    Some(a) => t.run(format!("bt:{m}"), move || a.pair(&p), cx),
+                    None => t.run(format!("bt:{m}"), move || cmd::bt_pair(&m), cx),
+                }
             }).into_any_element()))
             .into_any_element(),
         );
     }
+    if let Some(sheet) = bt_sheet(s, cx) {
+        col = col.child(section("Pairing")).child(rows(vec![sheet]));
+    }
     let looking = div().flex().items_center().gap(px(6.)).child(div().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(if bt.discovering { "Searching…" } else { "" }));
     col = col.child(div().flex().items_center().justify_between().child(section("Nearby Devices")).child(looking));
     col = col.child(if n.is_empty() { rows(vec![row_sub("No devices found yet", "Put the device in pairing mode; it shows up here.", none()).into_any_element()]) } else { rows(n) });
-    col = col.child(note("Devices that need a PIN code are paired from a terminal with bluetoothctl for now."));
     col.into_any_element()
+}
+
+/// The question a device being paired asks (PIN, passkey, matching numbers, may it connect).
+fn bt_sheet(s: &mut Settings, cx: &mut Context<Settings>) -> Option<AnyElement> {
+    use lumen_status::bt_agent::{Answer, Ask};
+    let req = s.bt_ask.clone()?;
+    let answer = |a: Answer| move |t: &mut Settings, _: &mut Window, _: &mut Context<Settings>| {
+        if let Some(ag) = &t.bt_agent {
+            ag.answer(a.clone());
+        }
+    };
+    let (title, sub, trail): (String, String, AnyElement) = match &req.ask {
+        Ask::Pin | Ask::Passkey => {
+            let f = s.field("bt-code", if req.ask == Ask::Pin { "PIN (often 0000)" } else { "6-digit passkey" }, false, cx);
+            let trail = div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(field_box(f, 140.))
+                .child(button("bt-ask-no", "Cancel", cx, answer(Answer::No)))
+                .child(prominent("bt-ask-ok", "Pair", cx, |t, _, cx| t.bt_send_code(cx)))
+                .into_any_element();
+            (format!("Pair with {}", req.device), if req.ask == Ask::Pin { "Enter the PIN from the device or its manual".into() } else { "Enter the passkey the device shows".into() }, trail)
+        }
+        Ask::Confirm(n) => (
+            format!("Does {} show {:06}?", req.device, n),
+            "Pair only if both numbers match".into(),
+            div().flex().gap(px(8.)).child(button("bt-ask-no", "No", cx, answer(Answer::No))).child(prominent("bt-ask-ok", "Pair", cx, answer(Answer::Yes))).into_any_element(),
+        ),
+        Ask::Show(code) => (
+            format!("Type {code} on {}", req.device),
+            "Then press Enter on it".into(),
+            button("bt-ask-no", "Cancel", cx, answer(Answer::No)).into_any_element(),
+        ),
+        Ask::Authorize => (
+            format!("{} wants to connect", req.device),
+            "Allow only a device you are pairing right now".into(),
+            div().flex().gap(px(8.)).child(button("bt-ask-no", "Decline", cx, answer(Answer::No))).child(prominent("bt-ask-ok", "Allow", cx, answer(Answer::Yes))).into_any_element(),
+        ),
+    };
+    Some(row_sub(title, sub, trail).into_any_element())
+}
+
+impl Settings {
+    pub fn bt_send_code(&mut self, _cx: &mut Context<Settings>) {
+        let code = self.field_text("bt-code", _cx).trim().to_string();
+        if code.is_empty() {
+            return;
+        }
+        if let Some(a) = &self.bt_agent {
+            a.answer(lumen_status::bt_agent::Answer::Text(code));
+        }
+    }
 }

@@ -12,7 +12,9 @@
 //!
 //! `lumen-settings [PAGE]` opens a page (wifi, bluetooth, sound, displays, battery, …); a
 //! second launch hands its page to the running window. Tests: `LUMEN_STATUS_FAKE=<scenario>`,
-//! `LUMEN_SETTINGS_DRY=1` (changes nothing), `XDG_CONFIG_HOME` for a scratch settings.conf.
+//! `LUMEN_SETTINGS_DRY=1` (changes nothing), `XDG_CONFIG_HOME` for a scratch settings.conf,
+//! `LUMEN_SETTINGS_BT_ASK=pin|passkey|confirm|show|authorize` (a pairing sheet without a
+//! device), `LUMEN_SETTINGS_JOIN=<ssid>` (that network's join sheet open).
 
 mod conf;
 mod pages;
@@ -267,10 +269,18 @@ pub struct Settings {
     pub errors: HashMap<String, (String, Instant)>,
     /// Wi-Fi: the network whose password sheet is open.
     pub join: Option<String>,
+    /// Wi-Fi: that sheet is the WPA-Enterprise one (username, method, certificate).
+    pub join_eap: bool,
+    /// Wi-Fi: WPA-Enterprise method TTLS (else PEAP).
+    pub eap_ttls: bool,
     /// Displays: the display picked.
     pub pick: usize,
     /// Displays: a mode change waiting to be kept (display, old conf, when).
     pub revert: Option<(String, conf::DisplayConf, Instant)>,
+    /// Bluetooth: the pairing agent, registered while that page is shown.
+    pub bt_agent: Option<std::sync::Arc<lumen_status::bt_agent::Agent>>,
+    /// Bluetooth: what a device being paired is asking (from the agent).
+    pub bt_ask: Option<lumen_status::bt_agent::Request>,
     pub scroll: ScrollHandle,
     pub bars: Option<u8>,
     /// Storage: the disk analyzer.
@@ -337,6 +347,14 @@ impl Settings {
                         t.revert_display(cx);
                     }
                 }
+                let ask = t.bt_agent.as_ref().and_then(|a| a.current());
+                if ask != t.bt_ask {
+                    if ask.as_ref().is_some_and(|a| matches!(a.ask, lumen_status::bt_agent::Ask::Pin | lumen_status::bt_agent::Ask::Passkey)) {
+                        t.set_field("bt-code", "", cx);
+                    }
+                    t.bt_ask = ask;
+                    changed = true;
+                }
                 let before = t.errors.len();
                 t.errors.retain(|_, (_, at)| at.elapsed().as_secs() < 12);
                 changed |= before != t.errors.len();
@@ -365,8 +383,12 @@ impl Settings {
             busy: HashMap::new(),
             errors: HashMap::new(),
             join: None,
+            join_eap: false,
+            eap_ttls: false,
             pick: 0,
             revert: None,
+            bt_agent: None,
+            bt_ask: None,
             scroll: ScrollHandle::new(),
             bars: None,
             disk: Default::default(),
@@ -388,9 +410,29 @@ impl Settings {
 
     /// A page was just shown: what it watches.
     fn entered(&mut self, cx: &mut Context<Self>) {
-        self.join = None;
+        self.join = std::env::var("LUMEN_SETTINGS_JOIN").ok();
+        self.join_eap = self.join.as_deref() == Some("eduroam");
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
         self.status.want(lumen_status::Wants { aps: matches!(self.page, Page::Wifi | Page::Network), discover: self.page == Page::Bluetooth });
+        if self.page == Page::Bluetooth {
+            if self.bt_agent.is_none() && !lumen_status::cmd::dry() {
+                self.bt_agent = lumen_status::bt_agent::Agent::start(|| {}).map(std::sync::Arc::new);
+            }
+            if let Ok(a) = std::env::var("LUMEN_SETTINGS_BT_ASK") {
+                use lumen_status::bt_agent::{Ask, Request};
+                let ask = match a.as_str() {
+                    "pin" => Ask::Pin,
+                    "passkey" => Ask::Passkey,
+                    "confirm" => Ask::Confirm(482913),
+                    "show" => Ask::Show("204871".into()),
+                    _ => Ask::Authorize,
+                };
+                self.bt_ask = Some(Request { id: 1, device: "JBL PartyBox 300".into(), ask });
+            }
+        } else {
+            self.bt_agent = None;
+            self.bt_ask = None;
+        }
         if self.page == Page::Storage && self.disk.scan.is_none() && !self.disk.running() {
             let home = dirs::home_dir().unwrap_or_else(|| "/".into());
             self.analyze(home, cx);

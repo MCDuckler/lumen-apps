@@ -107,7 +107,7 @@ pub fn sound(s: &mut Settings, window: &mut Window, cx: &mut Context<Settings>) 
     if !apps.is_empty() {
         col = col.child(section("Apps Playing")).child(rows(apps));
     }
-    col = col.child(section("Feedback")).child(rows(vec![row_sub("Scroll on the menu bar speaker", "Changes the volume in 3 % steps", value("On")).into_any_element()]));
+    col = col.child(section("Feedback")).child(rows(vec![row_sub("Scroll on the menu bar speaker", "Changes the volume in 3 % steps", conf_toggle("bar_scroll_volume", true, s, window, cx)).into_any_element()]));
     col.into_any_element()
 }
 
@@ -124,6 +124,6 @@ pub fn focus(s: &mut Settings, window: &mut Window, cx: &mut Context<Settings>) 
             row("Until", conf_seg("focus_to", &[("06:00", "06:00"), ("07:00", "07:00"), ("08:00", "08:00"), ("09:00", "09:00")], "07:00", s, window, cx)).into_any_element(),
         ]));
     }
-    col = col.child(rows(vec![row_sub("Allow urgent notifications", "Critical alerts (low battery, calls) still show", value("Always")).into_any_element()]).mt(px(12.)));
+    col = col.child(note("Urgent notifications (low battery, calls) always show."));
     col.into_any_element()
 }

@@ -18,11 +18,11 @@ pub fn lock(s: &mut Settings, window: &mut Window, cx: &mut Context<Settings>) -
         }))
         .into_any_element(),
     ]));
-    col = col.child(section("On the Lock Screen")).child(rows(vec![row_sub("Now Playing", "Music controls while locked", value("Shown")).into_any_element()]));
+    col = col.child(section("On the Lock Screen")).child(rows(vec![row_sub("Now Playing", "Music controls while locked", conf_toggle("lock_now_playing", true, s, window, cx)).into_any_element()]));
     col.into_any_element()
 }
 
-pub fn users(s: &mut Settings, _window: &mut Window, cx: &mut Context<Settings>) -> AnyElement {
+pub fn users(s: &mut Settings, window: &mut Window, cx: &mut Context<Settings>) -> AnyElement {
     let me = s.cache.me.get_or_insert_with(crate::sys::me).clone();
     let fp = *s.cache.fingerprint.get_or_insert_with(crate::sys::fingerprint_reader);
     let mut col = div().flex().flex_col().child(header(Page::Users, "Your account and how you log in."));
@@ -33,9 +33,19 @@ pub fn users(s: &mut Settings, _window: &mut Window, cx: &mut Context<Settings>)
     col = col.child(rows(vec![
         row_icon(pic, if me.real.is_empty() { me.name.clone() } else { me.real.clone() }, format!("{} · {}", me.name, if me.admin { "Administrator" } else { "Standard" }), none()).min_h(px(64.)).into_any_element(),
         row_sub("Password", "Opens a terminal running passwd (it asks for the current one)", button("passwd", "Change Password…", cx, |_, _, _| lumen_status::cmd::spawn("sh", &["-c", "x-terminal-emulator -e passwd 2>/dev/null || alacritty -e passwd || foot passwd || kgx -- passwd"]))).into_any_element(),
-        row("Log in automatically", value(if me.auto_login { "On" } else { "Off" })).into_any_element(),
-        row("Touch ID / fingerprint", value(if fp { "Reader found (enrol with fprintd-enroll)" } else { "No reader" })).into_any_element(),
+        row_sub(
+            "Log in automatically",
+            "Starts your session at boot without asking for the password (asks for an administrator password)",
+            div().flex().items_center().gap(px(6.)).child(state_or(s, "autologin", none())).child(toggle("autologin", me.auto_login, window, cx, |t, on, cx| {
+                t.cache.me = None;
+                t.run("autologin", move || crate::sys::set_auto_login(on), cx);
+            })),
+        )
+        .into_any_element(),
     ]));
+    if fp {
+        col = col.child(rows(vec![row_sub("Fingerprint", "A reader is built in; enrol a finger with fprintd-enroll", none()).into_any_element()]));
+    }
     col = col.child(note("Picture, name and other accounts: GDM / AccountsService (sudo or another admin)."));
     col.into_any_element()
 }
@@ -110,6 +120,13 @@ pub fn airdrop(s: &mut Settings, window: &mut Window, cx: &mut Context<Settings>
         row_sub("Name", "What others see (Enter to save)", field_box(f, 200.)).into_any_element(),
         row_sub("Android, Windows, Linux", "With the LocalSend app on the same network", value("Works")).into_any_element(),
     ]));
-    col = col.child(section("Sharing")).child(rows(vec![row_sub("Remote Login (SSH)", "sshd: turn on or off with systemctl (needs an administrator)", value(if ssh { "On" } else { "Off" })).into_any_element()]));
+    col = col.child(section("Sharing")).child(rows(vec![row_sub(
+        "Remote Login (SSH)",
+        "Others on the network can log in to this computer with your password or key (asks for an administrator password)",
+        div().flex().items_center().gap(px(6.)).child(state_or(s, "sshd", none())).child(toggle("sshd", ssh, window, cx, |t, on, cx| {
+            t.cache.sshd = None;
+            t.run("sshd", move || crate::sys::set_sshd(on), cx);
+        })),
+    ).into_any_element()]));
     col.into_any_element()
 }

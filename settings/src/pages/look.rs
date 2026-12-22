@@ -19,7 +19,6 @@ pub fn appearance(s: &mut Settings, window: &mut Window, cx: &mut Context<Settin
     ]));
     col = col.child(section("Liquid Glass")).child(rows(vec![
         row_sub("Frost", "How much glass blurs what is behind it", conf_seg("frost", &[("Subtle", "2"), ("Standard", "3"), ("Heavy", "4"), ("Max", "5")], "3", s, window, cx)).into_any_element(),
-        row_sub("Menu bar", "Clear is macOS Tahoe's default", conf_seg("menu_bar", &[("Clear", "clear"), ("Tinted", "tinted"), ("Glass", "glass")], "clear", s, window, cx)).into_any_element(),
     ]));
     col = col.child(section("Accessibility")).child(rows(vec![row_sub("Reduce motion", "Fades instead of springs, morphs and zooms", conf_toggle("reduce_motion", false, s, window, cx)).into_any_element()]));
     col.into_any_element()
@@ -66,7 +65,7 @@ pub fn menubar(s: &mut Settings, window: &mut Window, cx: &mut Context<Settings>
         row("24-hour time", conf_toggle("clock_24h", true, s, window, cx)).into_any_element(),
         row("Show seconds", conf_toggle("clock_seconds", false, s, window, cx)).into_any_element(),
     ]));
-    col = col.child(section("Look")).child(rows(vec![row("Menu bar background", conf_seg("menu_bar", &[("Clear", "clear"), ("Tinted", "tinted"), ("Glass", "glass")], "clear", s, window, cx)).into_any_element()]));
+    col = col.child(section("Look")).child(rows(vec![row_sub("Menu bar background", "Clear is macOS Tahoe's default", conf_seg("menu_bar", &[("Clear", "clear"), ("Tinted", "tinted"), ("Glass", "glass")], "clear", s, window, cx)).into_any_element()]));
     col.into_any_element()
 }
 
@@ -195,15 +194,44 @@ pub fn dock(s: &mut Settings, window: &mut Window, cx: &mut Context<Settings>) -
     let mut col = div().flex().flex_col().child(header(Page::Dock, "The dock, the screen's corners and windows."));
     col = col.child(section("Dock")).child(rows(vec![
         row_sub("Magnification", "Icons swell under the pointer", conf_toggle("dock_magnify", true, s, window, cx)).into_any_element(),
-        row_sub("Apps in the dock", "Right-click an icon: Keep in Dock / Remove", value("~/.config/lumen/dock.conf")).into_any_element(),
     ]));
+    col = col.child(section("Apps in the Dock")).child(rows(dock_rows(s, cx))).child(note("Add an app: right-click its icon in the dock while it runs › Keep in Dock."));
     col = col.child(section("Screen")).child(rows(vec![row_sub("Rounded screen corners", "Black corners like a Mac's display", conf_seg("screen_corners", &[("Off", "0"), ("Small", "8"), ("Medium", "12"), ("Large", "18")], "12", s, window, cx)).into_any_element()]));
-    col = col.child(section("Windows")).child(rows(vec![
-        row_sub("Tile by dragging", "Drag a window to a screen edge to fill half of it, to the top to fill it", value("On")).into_any_element(),
-        row_sub("Mission Control", "Super, or swipe up with three fingers", value("Super")).into_any_element(),
-        row_sub("Switch apps", "Hold Super and press Tab", value("Super+Tab")).into_any_element(),
-    ]));
+    col = col.child(section("Windows")).child(note("Drag a window to a screen edge to fill half of it, to the top to fill it. Super (or three fingers up) opens Mission Control; hold Super and press Tab to switch apps."));
     col.into_any_element()
+}
+
+/// The kept apps with their names, to reorder or remove (written to ~/.config/lumen/dock.conf).
+fn dock_rows(s: &mut Settings, cx: &mut Context<Settings>) -> Vec<AnyElement> {
+    let all = s.cache.apps.get_or_insert_with(crate::sys::apps).clone();
+    let list = crate::sys::dock_apps();
+    let n = list.len();
+    let mut v = Vec::new();
+    for (i, id) in list.iter().enumerate() {
+        let name = all.iter().find(|a| a.id.trim_end_matches(".desktop").eq_ignore_ascii_case(id)).map(|a| a.name.clone()).unwrap_or_else(|| id.clone());
+        let edit = move |f: fn(&mut Vec<String>, usize)| {
+            move |_: &mut Settings, _: &mut Window, _: &mut Context<Settings>| {
+                let mut l = crate::sys::dock_apps();
+                if i < l.len() {
+                    f(&mut l, i);
+                    crate::sys::set_dock_apps(&l);
+                }
+            }
+        };
+        let trail = div()
+            .flex()
+            .gap(px(6.))
+            .when(i > 0, |d| d.child(button(format!("dock-up-{i}"), "↑", cx, edit(|l, i| l.swap(i, i - 1)))))
+            .when(i + 1 < n, |d| d.child(button(format!("dock-down-{i}"), "↓", cx, edit(|l, i| l.swap(i, i + 1)))))
+            .child(button(format!("dock-rm-{i}"), "Remove", cx, edit(|l, i| {
+                l.remove(i);
+            })));
+        v.push(row_sub(name, id.clone(), trail).into_any_element());
+    }
+    if v.is_empty() {
+        v.push(row("No apps kept", none()).into_any_element());
+    }
+    v
 }
 
 // ---------- displays ----------

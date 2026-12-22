@@ -452,3 +452,58 @@ pub fn sshd_active() -> bool {
 pub fn open(target: &str) {
     lumen_status::cmd::spawn("xdg-open", &[target]);
 }
+
+// ---------- battery, login, sharing, dock ----------
+
+/// asusctl (asusd) sets the charge limit without a password and keeps it across boots; the
+/// sysfs file is root-only and asusd would put its own value back anyway.
+pub fn has_asusctl() -> bool {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|d| d.join("asusctl").is_file())
+}
+
+pub fn set_charge_limit(percent: u8) -> Result<(), String> {
+    lumen_status::cmd::run("asusctl", &["battery", "limit", &percent.to_string()]).map(|_| ())
+}
+
+/// Remote Login: starts sshd now and at boot, or stops it (asks for an administrator password).
+pub fn set_sshd(on: bool) -> Result<(), String> {
+    lumen_status::cmd::run("systemctl", &[if on { "enable" } else { "disable" }, "--now", "sshd.service"]).map(|_| ())
+}
+
+/// GDM logs this user in without a password at boot (AccountsService; asks for an
+/// administrator password). busctl lets polkit ask; a plain D-Bus call would just be refused.
+pub fn set_auto_login(on: bool) -> Result<(), String> {
+    let name = std::env::var("USER").unwrap_or_default();
+    let conn = zbus::blocking::Connection::system().map_err(|e| e.to_string())?;
+    let r = conn.call_method(Some("org.freedesktop.Accounts"), "/org/freedesktop/Accounts", Some("org.freedesktop.Accounts"), "FindUserByName", &(name.as_str(),)).map_err(|e| e.to_string())?;
+    let path: zbus::zvariant::OwnedObjectPath = r.body().deserialize().map_err(|e| e.to_string())?;
+    lumen_status::cmd::run("busctl", &["--system", "call", "org.freedesktop.Accounts", path.as_str(), "org.freedesktop.Accounts.User", "SetAutomaticLogin", "b", if on { "true" } else { "false" }]).map(|_| ())
+}
+
+fn dock_file() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config"));
+    base.join("lumen/dock.conf")
+}
+
+/// The apps kept in the dock, in order (desktop ids without .desktop).
+pub fn dock_apps() -> Vec<String> {
+    std::fs::read_to_string(dock_file()).unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect()
+}
+
+/// Writes the list back (the dock picks it up within a second), keeping comment lines.
+pub fn set_dock_apps(apps: &[String]) {
+    let comments: Vec<String> = std::fs::read_to_string(dock_file()).unwrap_or_default().lines().filter(|l| l.trim_start().starts_with('#')).map(String::from).collect();
+    let mut text = comments.join("\n");
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    for a in apps {
+        text.push_str(a);
+        text.push('\n');
+    }
+    let p = dock_file();
+    let tmp = p.with_extension("conf.tmp");
+    if std::fs::write(&tmp, text).is_ok() {
+        let _ = std::fs::rename(&tmp, &p);
+    }
+}
