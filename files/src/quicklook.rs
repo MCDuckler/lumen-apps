@@ -1,14 +1,17 @@
 //! Quick Look (Space): a large preview of the selected item over the window. Images show at
-//! full size, text files their start, other kinds with a thumbnailer an x-large thumbnail;
+//! full size, Sony raws the camera's embedded preview, text files their start, other kinds with a thumbnailer an x-large thumbnail;
 //! the rest a big icon with the facts.
 
-use crate::{model::Entry, thumbs};
-use std::{io::Read, path::PathBuf};
+use crate::{model::Entry, raw, thumbs};
+use gpui::RenderImage;
+use std::{io::Read, path::PathBuf, sync::Arc};
 
 #[derive(Clone)]
 pub enum Preview {
     /// Shown by GPUI straight from the file (or an x-large thumbnail).
     Image(PathBuf),
+    /// Decoded here (a raw's embedded preview); the view frees its texture when it goes.
+    Decoded(Arc<RenderImage>),
     Text(String),
     /// Nothing to draw beyond the icon.
     Info,
@@ -34,6 +37,9 @@ pub fn load(e: &Entry) -> Preview {
     if thumbs::in_process(&ext) || ext == "svg" {
         return Preview::Image(e.path.clone());
     }
+    if raw::is_raw(&ext) {
+        return raw::preview(&e.path).map_or(Preview::Info, |i| Preview::Decoded(render_image(i)));
+    }
     if thumbs::wanted(&e.path, false, e.size) {
         if let Some(t) = thumbs::get_sized(&e.path, e.modified, thumbs::XLARGE) {
             return Preview::Image(t);
@@ -45,6 +51,13 @@ pub fn load(e: &Entry) -> Preview {
         }
     }
     text_head(&e.path).map_or(Preview::Info, Preview::Text)
+}
+
+fn render_image(img: image::DynamicImage) -> Arc<RenderImage> {
+    let mut px = img.into_rgba8();
+    // GPUI wants BGRA.
+    px.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+    Arc::new(RenderImage::new([image::Frame::new(px)]))
 }
 
 /// The start of a text file; None for binary content (a NUL, or not UTF-8 apart from a

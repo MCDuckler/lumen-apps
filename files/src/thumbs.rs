@@ -2,8 +2,8 @@
 //! file URI, valid while Thumb::MTime matches), so other apps share them.
 //!
 //! Made here rather than through GNOME's thumbnail factory, which fails on this system even for
-//! plain JPEGs (its sandbox around glycin's): common images are decoded in-process, the rest
-//! goes to the system's .thumbnailer programs, run directly. GNOME's fail entries are ignored;
+//! plain JPEGs (its sandbox around glycin's): common images and the previews inside Sony raws
+//! are decoded in-process, the rest goes to the system's .thumbnailer programs, run directly. GNOME's fail entries are ignored;
 //! ours live in fail/lumen-files.
 
 use std::{
@@ -37,7 +37,7 @@ pub fn wanted(path: &Path, is_dir: bool, size: u64) -> bool {
         return false;
     }
     let ext = ext_of(path);
-    in_process(&ext) || mime_of(&ext).is_some_and(|m| thumbnailers().contains_key(m))
+    in_process(&ext) || crate::raw::is_raw(&ext) || mime_of(&ext).is_some_and(|m| thumbnailers().contains_key(m))
 }
 
 /// The thumbnail for `path` (modified at `mtime`), made if needed. Blocking: call off the UI
@@ -80,6 +80,8 @@ fn make(path: &Path, px: u32) -> Option<Option<image::RgbaImage>> {
     let ext = ext_of(path);
     let img = if in_process(&ext) {
         image::ImageReader::open(path).ok()?.with_guessed_format().ok().and_then(|r| r.decode().ok())
+    } else if crate::raw::is_raw(&ext) {
+        crate::raw::preview(path)
     } else {
         external(path, &ext, px)
     };

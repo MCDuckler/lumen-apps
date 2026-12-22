@@ -9,6 +9,7 @@ mod dnd;
 mod icons;
 mod model;
 mod quicklook;
+mod raw;
 mod ops;
 mod selection;
 mod settings;
@@ -120,6 +121,8 @@ pub struct Files {
     /// What Quick Look showed last (it stays on screen while it closes) and where each tile's
     /// icon was drawn (the card grows out of it).
     pub ql_last: std::cell::RefCell<Option<quicklook::QuickLook>>,
+    /// The decoded image last drawn there, to free its texture once another (or none) is.
+    ql_image: std::cell::RefCell<Option<std::sync::Arc<gpui::RenderImage>>>,
     pub tile_rects: std::rc::Rc<std::cell::RefCell<HashMap<std::path::PathBuf, gpui::Bounds<gpui::Pixels>>>>,
     /// `clipboard` went to the system clipboard too (so another app's copy replaces it).
     clipboard_shared: bool,
@@ -187,6 +190,7 @@ impl Files {
             win_size: saved.size,
             save_pending: false,
             quicklook: None,
+            ql_image: Default::default(),
             ql_last: Default::default(),
             tile_rects: Default::default(),
             clipboard_shared: false,

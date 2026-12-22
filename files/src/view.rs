@@ -504,6 +504,20 @@ impl Render for Files {
 }
 
 impl Files {
+    /// Frees the texture of the decoded image Quick Look no longer shows (GPUI keeps them until
+    /// told, and paging through a card of raws would pile them up).
+    fn free_ql_image(&self, cx: &mut Context<Self>) {
+        let now = match self.ql_last.borrow().as_ref().and_then(|q| q.preview.as_ref()) {
+            Some(Preview::Decoded(i)) => Some(i.clone()),
+            _ => None,
+        };
+        let old = self.ql_image.replace(now.clone());
+        if let Some(old) = old.filter(|o| now.is_none_or(|n| n.id != o.id)) {
+            // Once this frame is drawn: the window is away from the app while it renders.
+            cx.defer(move |cx| cx.drop_image(old, None));
+        }
+    }
+
     /// Quick Look: a card over the dimmed window; a click outside closes it.
     fn quicklook_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         // The card grows out of the tile's icon and shrinks back into it (MORPH); the preview
@@ -515,8 +529,10 @@ impl Files {
         let t = lumen_ui::interact::animate(window, &"quicklook".into(), open as u8 as f32, lumen_motion::presets::MORPH);
         if !open && t < 0.01 {
             self.ql_last.borrow_mut().take();
+            self.free_ql_image(cx);
             return None;
         }
+        self.free_ql_image(cx);
         let last = self.ql_last.borrow();
         let q = last.as_ref()?;
         let e = self.entries.iter().find(|e| e.path == q.path)?;
@@ -535,9 +551,18 @@ impl Files {
         } else {
             format!("{} · {}", model::kind(e), model::human_size(e.size))
         };
+        // The card less its border, title bar and padding. The box carries its own aspect ratio:
+        // GPUI would set the image's, and the layout then raises the height to width / ratio,
+        // which cuts off portrait images.
+        let (iw, ih) = ((lerp(w0, w) - 34.).max(1.), (lerp(h0, h) - 78.).max(1.));
+        let fitted = |mut i: gpui::Img| {
+            i.style().aspect_ratio = Some(iw / ih);
+            i.w(px(iw)).h(px(ih)).object_fit(ObjectFit::Contain).into_any_element()
+        };
         let body: AnyElement = match &q.preview {
             None => div().into_any_element(),
-            Some(Preview::Image(p)) => img(p.clone()).size_full().object_fit(ObjectFit::Contain).into_any_element(),
+            Some(Preview::Image(p)) => fitted(img(p.clone())),
+            Some(Preview::Decoded(i)) => fitted(img(i.clone())),
             Some(Preview::Text(t)) => div()
                 .id("ql-text")
                 .size_full()
