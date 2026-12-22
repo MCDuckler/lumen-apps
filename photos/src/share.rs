@@ -320,9 +320,14 @@ impl Photos {
             return;
         }
         let n = files.len();
+        // One folder dropped: its name labels the batch in Recently Imported.
+        let label = match paths.paths() {
+            [p] if p.is_dir() => p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Dropped".into()),
+            _ => "Dropped".into(),
+        };
         self.progress(format!("Importing {n} {}…", if n == 1 { "file" } else { "files" }), cx);
         cx.spawn(async move |this, cx| {
-            let res = cx.background_executor().spawn(async move { import_work(files) }).await;
+            let res = cx.background_executor().spawn(async move { import_work(files, &label) }).await;
             let _ = this.update(cx, |t, cx| match res {
                 Ok((new, known)) => {
                     let mut text = format!("Imported {new} {}", if new == 1 { "file" } else { "files" });
@@ -372,6 +377,7 @@ impl Photos {
         match self.gallery_of(album) {
             Some(_) => vec![
                 MenuItem::Separator,
+                MenuItem::new("AirDrop Gallery Link…", crate::AirDropGalleryLink),
                 MenuItem::new("Copy Gallery Link", crate::CopyGalleryLink),
                 MenuItem::new("Show QR Code…", crate::GalleryQr),
                 MenuItem::new("Open Gallery", crate::OpenGallery),
@@ -386,6 +392,7 @@ impl Photos {
     pub fn gesture_album(&mut self) -> Option<i64> {
         self.org.menu_album.take().or(match self.scope {
             Scope::Album(a) => Some(a),
+            Scope::Albums => self.albums.cursor,
             _ => None,
         })
     }
@@ -427,6 +434,43 @@ impl Photos {
         let Some(url) = self.gesture_album().and_then(|a| self.gallery_of(a)).map(|g| g.url.clone()) else { return };
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
         self.toast("Link copied", false, cx);
+    }
+
+    /// The gallery link on Lumen's AirDrop sheet (`lumen-share --url`): an iPhone or Mac gets
+    /// it as a link that opens in Safari, a LocalSend device as a message with Open / Copy.
+    /// The album's cover is the picture beside the title.
+    pub fn airdrop_gallery_link(&mut self, cx: &mut Context<Self>) {
+        let Some(album) = self.gesture_album() else { return };
+        let Some(g) = self.gallery_of(album).cloned() else { return };
+        let cover = self.album(album).and_then(|a| a.cover_id.clone());
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    // The cover, small: the sheet shows it at 60 px.
+                    let thumb = cover.and_then(|id| {
+                        let dir = cache_dir();
+                        std::fs::create_dir_all(&dir).ok()?;
+                        let to = dir.join(format!("gallery-{}.jpg", g.id));
+                        api::save_preview(&id, 256, &to).ok().map(|_| to)
+                    });
+                    let mut c = Command::new("lumen-share");
+                    c.args(["--url", &g.url, "--title", &g.title]);
+                    if let Some(t) = &thumb {
+                        c.arg("--thumb").arg(t);
+                    }
+                    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|_| ()).map_err(|_| g.url)
+                })
+                .await;
+            if let Err(url) = res {
+                // No Lumen AirDrop here: the link still goes somewhere useful.
+                let _ = this.update(cx, |t, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
+                    t.toast("AirDrop isn't available here — link copied instead", false, cx);
+                });
+            }
+        })
+        .detach();
     }
 
     /// A sheet with the gallery link as a QR code, for a phone across the table.
@@ -644,14 +688,14 @@ fn set_setting(key: &str, value: &str) -> Result<(), String> {
     std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
 }
 
-fn import_work(files: Vec<PathBuf>) -> Result<(usize, usize), String> {
+fn import_work(files: Vec<PathBuf>, label: &str) -> Result<(usize, usize), String> {
     // P3K's importer takes Sony RAWs; other RAWs are copied like any picture.
     let (raws, rest): (Vec<_>, Vec<_>) = files.into_iter().partition(|p| ext(p) == "arw");
     let (_, roots) = api::roots().map_err(|e| e.to_string())?;
-    let label = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let day = chrono::Local::now().format("%Y-%m-%d").to_string();
     let (mut new, mut known) = (0, 0);
     if !raws.is_empty() {
-        let (n, k) = api::import_raws(&raws, "Dropped").map_err(|e| e.to_string())?;
+        let (n, k) = api::import_raws(&raws, label).map_err(|e| e.to_string())?;
         new += n;
         known += k;
     }
@@ -663,10 +707,13 @@ fn import_work(files: Vec<PathBuf>) -> Result<(usize, usize), String> {
             .find(|r| Some(r) == home_pics.as_ref())
             .or_else(|| roots.first().map(PathBuf::from))
             .ok_or("no Pictures folder in the library")?;
-        let dest = root.join("Imports").join(&label);
+        let dest = root.join("Imports").join(&day);
+        // Where each picture now lives in the library, for the import batch.
+        let mut landed = Vec::new();
         for f in rest {
             if roots.iter().any(|r| f.starts_with(r)) {
                 // Already inside the library's folders: the scan picks it up.
+                landed.push(f);
                 new += 1;
                 continue;
             }
@@ -676,10 +723,19 @@ fn import_work(files: Vec<PathBuf>) -> Result<(usize, usize), String> {
                 known += 1;
                 continue;
             }
-            std::fs::copy(&f, unique(&dest, &name)).map_err(|e| e.to_string())?;
+            let to = unique(&dest, &name);
+            std::fs::copy(&f, &to).map_err(|e| e.to_string())?;
+            landed.push(to);
             new += 1;
         }
         api::scan().map_err(|e| e.to_string())?;
+        if !landed.is_empty() {
+            // Listed under Recently Imported like a camera import; the pictures are in
+            // either way, so a server without this only costs the listing.
+            if let Err(e) = api::record_local_import(&landed, label) {
+                eprintln!("photos: recording the import batch failed: {e}");
+            }
+        }
     }
     Ok((new, known))
 }
@@ -696,10 +752,10 @@ mod tests {
         assert!(api::base().contains(":8799"), "scratch server only");
         let mut files = Vec::new();
         collect(&dir, &mut files, 0);
-        let (new, known) = import_work(files.clone()).unwrap();
+        let (new, known) = import_work(files.clone(), "Dropped").unwrap();
         assert_eq!((new, known), (files.len(), 0));
         // The same files again: already there.
-        let (new, known) = import_work(files.clone()).unwrap();
+        let (new, known) = import_work(files.clone(), "Dropped").unwrap();
         assert_eq!((new, known), (0, files.len()));
     }
 

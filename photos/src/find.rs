@@ -33,12 +33,14 @@ impl Photos {
             self.close_viewer(cx);
         }
         if self.find.field.is_none() {
-            let input = cx.new(|cx| TextInput::new("", "Search: places, 2026, ★4, a7 iii, keyword…", cx));
+            let hint = if self.in_albums() { "Search albums" } else { "Search: places, 2026, ★4, a7 iii, keyword…" };
+            let input = cx.new(|cx| TextInput::new("", hint, cx));
             let sub = cx.subscribe(&input, |this, input, ev: &InputEvent, cx| match ev {
                 InputEvent::Changed => {
                     let q = input.read(cx).text().to_string();
                     this.find.tokens = search::parse(&q, chrono::Local::now().date_naive());
                     this.view_dirty = true;
+                    this.albums.scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
                     this.scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
                     cx.notify();
                 }
@@ -140,6 +142,9 @@ impl Photos {
         let focused = |e: &Entity<TextInput>, cx: &Context<Self>| e.read(cx).focus_handle(cx).is_focused(window);
         if self.find.field.as_ref().is_some_and(|(e, _)| focused(e, cx)) {
             self.org.focus_next = Some(self.focus.clone());
+            if self.in_albums() {
+                return self.open_album_at_cursor(cx);
+            }
             if self.cursor.is_none() && !self.view.is_empty() {
                 self.cursor = Some(0);
             }

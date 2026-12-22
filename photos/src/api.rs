@@ -343,6 +343,13 @@ pub fn imports() -> Result<Vec<(String, f64, Vec<String>)>> {
     Ok(out)
 }
 
+/// Pictures copied into the library folders by the app itself (drops), already scanned,
+/// as one finished import batch, so Recently Imported lists them.
+pub fn record_local_import(paths: &[std::path::PathBuf], label: &str) -> Result<()> {
+    let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().to_string()).collect();
+    post_json("/api/import/local", &json!({"paths": paths, "label": label})).map(|_| ())
+}
+
 // ---------------------------------------------------------------- caption + keywords
 
 /// `caption`: Some("") clears it, None leaves it.

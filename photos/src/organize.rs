@@ -131,6 +131,8 @@ pub struct Organize {
     pub albums: Vec<api::Album>,
     pub members: HashMap<i64, Vec<String>>,
     members_pending: HashSet<i64>,
+    /// Goes up with every album change: members fetched before one are stale.
+    members_gen: u64,
     pub dups: Option<Vec<Vec<String>>>,
     pub undo: Vec<Op>,
     pub redo: Vec<Op>,
@@ -157,6 +159,7 @@ impl Photos {
     pub fn place_name(&self) -> String {
         match self.scope {
             Scope::Album(id) => self.album(id).map(|a| a.name.clone()).unwrap_or_else(|| "Album".into()),
+            Scope::Folder(key) => self.folder_tree.name(key).unwrap_or_else(|| "Folder".into()),
             Scope::Board(id) => self.board_name(id),
             s => s.name().to_string(),
         }
@@ -169,6 +172,10 @@ impl Photos {
                 Err(e) => t.load_failed("the albums", e, |t, cx| t.load_albums(cx), cx),
                 Ok(a) => {
                     t.org.albums = a;
+                    t.albums.loaded = true;
+                    if t.in_albums() {
+                        t.load_all_members(cx);
+                    }
                     if let Scope::Album(id) = t.scope {
                         if t.album(id).is_none() {
                             t.set_scope(Scope::Library, cx);
@@ -205,6 +212,44 @@ impl Photos {
         .detach();
     }
 
+    /// The members of every album not loaded yet (dates and skimming on the Albums page), in one
+    /// go. What fails stays out: those cards just show less.
+    pub fn load_all_members(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<i64> = self.org.albums.iter().map(|a| a.id).filter(|id| !self.org.members.contains_key(id) && !self.org.members_pending.contains(id)).collect();
+        if ids.is_empty() {
+            return;
+        }
+        self.org.members_pending.extend(&ids);
+        let gen = self.org.members_gen;
+        cx.spawn(async move |this, cx| {
+            let ids2 = ids.clone();
+            let got: Vec<(i64, Vec<String>)> =
+                cx.background_executor().spawn(async move { ids2.into_iter().filter_map(|id| Some((id, api::album_members(id).ok()?))).collect() }).await;
+            let _ = this.update(cx, |t, cx| {
+                for id in &ids {
+                    t.org.members_pending.remove(id);
+                }
+                if t.org.members_gen != gen {
+                    // an album changed meanwhile: fetch again
+                    if let Scope::Album(a) = t.scope {
+                        t.load_members(a, cx);
+                    }
+                    return t.load_all_members(cx);
+                }
+                t.org.members.extend(got);
+                t.view_dirty = true;
+                // opened before its members came, and they didn't: this one reports the error
+                if let Scope::Album(a) = t.scope {
+                    if !t.org.members.contains_key(&a) {
+                        t.load_members(a, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn load_duplicates(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let res = cx.background_executor().spawn(async { api::duplicates() }).await;
@@ -236,6 +281,7 @@ impl Photos {
         if !any {
             return;
         }
+        self.org.members_gen += 1;
         self.load_albums(cx);
         for a in touched {
             if self.org.members.remove(&a).is_some() || self.scope == Scope::Album(a) {
@@ -819,12 +865,12 @@ impl Photos {
     }
 
     pub fn board_row_menu(&mut self, board: i64, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let items = vec![
-            MenuItem::new("Open", crate::board::view::OpenBoard(board)),
-            MenuItem::new("Rename Board…", crate::board::view::BoardRowCmd(board, 0)),
-            MenuItem::Separator,
-            MenuItem::new("Delete Board…", crate::board::view::BoardRowCmd(board, 1)),
-        ];
+        let mut items = vec![MenuItem::new("Open", crate::board::view::OpenBoard(board))];
+        // an album's board is named after its album
+        if self.boards.list.iter().any(|b| b.id == board && b.album_id.is_none()) {
+            items.push(MenuItem::new("Rename Board…", crate::board::view::BoardRowCmd(board, 0)));
+        }
+        items.extend([MenuItem::Separator, MenuItem::new("Delete Board…", crate::board::view::BoardRowCmd(board, 1))]);
         lumen_ui::menu::open(window, at, items, cx);
     }
 

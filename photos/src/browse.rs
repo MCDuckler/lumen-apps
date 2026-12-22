@@ -431,7 +431,7 @@ impl Photos {
 
     /// Height of the chip bar under the toolbar (0: none).
     pub fn chips_h(&self) -> f32 {
-        if self.filter.active() && self.viewer.is_none() {
+        if self.filter.active() && self.viewer.is_none() && !self.in_albums() {
             34.0
         } else {
             0.0

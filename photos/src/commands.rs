@@ -111,13 +111,19 @@ pub static COMMANDS: &[Cmd] = &[
     cmd!(DeleteAlbum, "Delete Album…", "Album", []),
     cmd!(PublishAlbum, "Publish as Gallery…", "Album", []),
     cmd!(CopyGalleryLink, "Copy Gallery Link", "Album", []),
+    cmd!(AirDropGalleryLink, "AirDrop Gallery Link…", "Album", []),
     cmd!(OpenGallery, "Open Gallery", "Album", []),
     cmd!(SyncGallery, "Sync Gallery Now", "Album", []),
     cmd!(GalleryQr, "Show QR Code…", "Album", []),
     cmd!(Unpublish, "Take Gallery Offline…", "Album", []),
     // Go
+    cmd!(ShowAlbums, "All Albums", "Go", ["ctrl-5"]),
     cmd!(GoBack, "Back", "Go", ["alt-left"]),
     cmd!(GoForward, "Forward", "Go", ["alt-right"]),
+    // The Albums page (in its View menu)
+    cmd!(AlbumsByName, "Sort by Name", "", []),
+    cmd!(AlbumsByRecent, "Sort by Newest Photo", "", []),
+    cmd!(AlbumsBySize, "Sort by Number of Photos", "", []),
     // Navigation (not listed)
     cmd!(Up, "", "", ["up"]),
     cmd!(Down, "", "", ["down"]),

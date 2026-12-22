@@ -8,6 +8,7 @@
 //! command is in the ⋯ app menu (Lumen has no app menus in its menu bar yet).
 
 use crate::{
+    albums::AlbumSort,
     commands::{self, COMMANDS, GROUPS},
     layout::Arrange,
     library::{Scope, Source},
@@ -41,6 +42,15 @@ impl Photos {
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                 ),
             )
+            .when(self.came_from_albums(), |d| {
+                d.child(
+                    capsule("albums-back").child(
+                        capsule_button("albums-back-btn", "go-previous", true, false)
+                            .tooltip(tip("All Albums (Alt+←)"))
+                            .on_click(cx.listener(|_, _, w, cx| w.dispatch_action(Box::new(crate::GoBack), cx))),
+                    ),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -62,6 +72,20 @@ impl Photos {
                 ),
             ),
         };
+        if self.in_albums() {
+            let on = AlbumSort::ALL.iter().position(|s| *s == self.albums.sort).unwrap_or(0);
+            tb = tb.child(lumen_ui::controls::segmented_text(
+                "albums-sort",
+                &["Name", "Newest", "Size"],
+                66.,
+                on,
+                {
+                    let l = cx.listener(|this: &mut Photos, i: &usize, _, cx| this.set_album_sort(AlbumSort::ALL[*i], cx));
+                    move |i, w: &mut Window, cx: &mut gpui::App| l(&i, w, cx)
+                },
+                window,
+            ));
+        }
         if let Scope::Album(_) = self.scope {
             let on = self.board_active() as usize;
             tb = tb.child(lumen_ui::controls::segmented_text(
@@ -133,6 +157,20 @@ impl Photos {
             items.extend([MenuItem::Separator, commands::item(crate::ToggleRatings).checked(self.show_ratings), commands::item(crate::ToggleSidebar).checked(self.sidebar_shown()), commands::item(crate::ShowShortcuts)]);
             return lumen_ui::menu::open(window, at, items, cx);
         }
+        if self.in_albums() {
+            items.extend([
+                commands::item(crate::AlbumsByName).checked(self.albums.sort == AlbumSort::Name),
+                commands::item(crate::AlbumsByRecent).checked(self.albums.sort == AlbumSort::Recent),
+                commands::item(crate::AlbumsBySize).checked(self.albums.sort == AlbumSort::Size),
+                MenuItem::Separator,
+                commands::item(crate::ZoomIn),
+                commands::item(crate::ZoomOut),
+                MenuItem::Separator,
+                commands::item(crate::ToggleSidebar).checked(self.sidebar_shown()),
+                commands::item(crate::ShowShortcuts),
+            ]);
+            return lumen_ui::menu::open(window, at, items, cx);
+        }
         if matches!(self.scope, Scope::Album(_)) {
             items.extend([commands::item(crate::ToggleBoard), MenuItem::Separator]);
         }
@@ -192,6 +230,9 @@ impl Photos {
 
     /// What is shown and selected: "2,915 photos · Camera library", "3 of 80 selected".
     pub fn subtitle(&self) -> String {
+        if self.in_albums() && self.albums.loaded {
+            return self.albums_subtitle();
+        }
         if let Some(s) = self.search_subtitle() {
             return s;
         }

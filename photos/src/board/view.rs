@@ -389,6 +389,25 @@ impl Photos {
         })
     }
 
+    /// `b` is the board on screen.
+    pub fn board_showing(&self, b: &api::BoardInfo) -> bool {
+        match b.album_id {
+            Some(a) => self.scope == Scope::Album(a) && self.board_active(),
+            None => self.scope == Scope::Board(b.id),
+        }
+    }
+
+    /// Goes to a board of the list: a free one is its own place, an album's opens in its album.
+    pub fn show_board(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some(a) = self.boards.list.iter().find(|b| b.id == id).and_then(|b| b.album_id) else {
+            return self.set_scope(Scope::Board(id), cx);
+        };
+        self.set_scope(Scope::Album(a), cx);
+        if !self.board_active() {
+            self.open_board(None, Some(a), cx);
+        }
+    }
+
     pub fn load_boards(&mut self, cx: &mut Context<Self>) {
         if self.boards.loading_list {
             return;
@@ -534,6 +553,10 @@ impl Photos {
         if self.scope == Scope::Board(id) {
             self.boards.open = None;
             self.set_scope(Scope::Library, cx);
+        } else if self.boards.open.as_ref().is_some_and(|v| v.id == id) {
+            self.boards.open = None; // an album's board: its grid shows again
+            self.sel.clear();
+            self.view_dirty = true;
         }
         self.boards.list.retain(|b| b.id != id);
         self.server(move || api::delete_board(id), cx);
@@ -802,7 +825,7 @@ impl Photos {
     }
 
     pub fn on_open_board(&mut self, a: &OpenBoard, _: &mut Window, cx: &mut Context<Self>) {
-        self.set_scope(Scope::Board(a.0), cx)
+        self.show_board(a.0, cx)
     }
 
     pub fn on_board_row(&mut self, a: &BoardRowCmd, _: &mut Window, cx: &mut Context<Self>) {

@@ -1,10 +1,13 @@
-//! The sidebar: Library · Collections · Utilities · Albums · Galleries.
+//! The sidebar: Library · Collections · Utilities · Albums · Folders · Galleries.
 //!
 //! Glyphs are secondary-coloured (accent only on the current row), counts follow the active
 //! library scope (All · Camera · Pictures), empty optional collections are left out, albums
 //! show their key photo, and every section below Library folds.
 
-use crate::{library::Scope, organize, Photos};
+use crate::{
+    library::{FolderNode, Scope, Source},
+    organize, Photos,
+};
 use gpui::{div, img, prelude::*, px, rgb, rgba, AnyElement, Context, MouseButton, ObjectFit, SharedString, Window};
 use lumen_ui::{chrome, controls::symbol, theme::*};
 use std::collections::HashMap;
@@ -19,7 +22,92 @@ pub struct Counts {
     n: HashMap<Scope, usize>,
 }
 
+/// The Folders section's tree, rebuilt when the library or the library scope changes.
+#[derive(Default)]
+pub struct FolderTree {
+    key: Option<(i64, usize, Source)>,
+    nodes: Vec<FolderNode>,
+}
+
+impl FolderTree {
+    pub fn name(&self, key: u64) -> Option<String> {
+        self.nodes.iter().find(|n| n.key == key).map(|n| n.name.clone())
+    }
+}
+
 impl Photos {
+    pub fn folder_nodes(&mut self) -> &[FolderNode] {
+        let key = (self.lib.head, self.lib.items.len(), self.source);
+        if self.folder_tree.key != Some(key) {
+            self.folder_tree.nodes = self.lib.folders(self.source);
+            self.folder_tree.key = Some(key);
+        }
+        &self.folder_tree.nodes
+    }
+
+    pub fn folder_path(&mut self, key: u64) -> Option<String> {
+        self.folder_nodes().iter().find(|n| n.key == key).map(|n| n.path.clone())
+    }
+
+    fn toggle_dir(&mut self, key: u64, cx: &mut Context<Self>) {
+        if !self.open_dirs.remove(&key) {
+            self.open_dirs.insert(key);
+        }
+        cx.notify();
+    }
+
+    /// The Folders rows: top-level folders, and the subfolders of unfolded ones.
+    fn folder_rows(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let nodes = self.folder_nodes().to_vec();
+        let mut shown = std::collections::HashSet::new();
+        let mut rows = Vec::new();
+        for (i, n) in nodes.iter().enumerate() {
+            if !n.parent.is_none_or(|p| shown.contains(&p) && self.open_dirs.contains(&p)) {
+                continue;
+            }
+            shown.insert(n.key);
+            let (key, current, open) = (n.key, self.scope == Scope::Folder(n.key), self.open_dirs.contains(&n.key));
+            let chevron = div()
+                .id(("dir-fold", i))
+                .flex_none()
+                .size(px(14.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(n.has_children, |d| {
+                    d.cursor_pointer()
+                        .child(symbol(if open { "go-down" } else { "go-next" }, 10., pal().text_dim))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_dir(key, cx)
+                        }))
+                });
+            let glyph = symbol("folder", 16., if current { pal().accent } else { pal().text_dim });
+            let row = div()
+                .id(("dir", i))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .h(px(28.))
+                .mx(px(10.))
+                .pl(px(2. + 14. * n.depth as f32))
+                .pr(px(8.))
+                .rounded(px(8.))
+                .text_size(px(13.))
+                .text_color(rgb(pal().text))
+                .when(current, |d| d.bg(rgba(pal().selected)))
+                .when(!current, |d| d.hover(|s| s.bg(rgba(pal().hover))))
+                .child(chevron)
+                .child(div().flex_none().size(px(16.)).mr(px(4.)).flex().items_center().justify_center().child(glyph))
+                .child(div().flex_1().min_w_0().truncate().child(n.name.clone()))
+                .child(count_label(Some(n.count)))
+                .tooltip(lumen_ui::controls::tip(n.path.clone()))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_scope(Scope::Folder(key), cx)));
+            rows.push(row.into_any_element());
+        }
+        rows
+    }
 
     fn scope_count(&mut self, s: Scope) -> Option<usize> {
         match s {
@@ -145,9 +233,18 @@ impl Photos {
         body = body.child(self.section("Albums", true, Some(add), cx));
         if !self.folded("Albums") {
             let albums = self.org.albums.clone();
+            let all = self.scope == Scope::Albums;
+            let glyph = symbol(Scope::Albums.symbol(), 16., if all { pal().accent } else { pal().text_dim });
+            body = body.child(
+                chrome::sidebar_item_with("all-albums", glyph, "All Albums", all)
+                    .child(count_label((!albums.is_empty()).then_some(albums.len())))
+                    .tooltip(lumen_ui::controls::tip(crate::commands::tip_text(&crate::ShowAlbums)))
+                    .on_click(cx.listener(|this, _, _, cx| this.set_scope(Scope::Albums, cx))),
+            );
             for (i, a) in albums.iter().enumerate() {
                 let id = a.id;
-                let current = self.scope == Scope::Album(id);
+                // an album's board has its own row below: that one shows the selection then
+                let current = self.scope == Scope::Album(id) && !self.board_active();
                 let icon = self.album_icon(a.cover_id.as_deref(), current, scale);
                 let row = chrome::sidebar_item_with(("album", i), icon, a.name.clone(), current)
                     .when(a.published > 0, |d| {
@@ -160,7 +257,13 @@ impl Photos {
                         this.add_to_album(id, ids, cx);
                     }))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev, w, cx| this.album_menu(id, ev, w, cx)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_scope(Scope::Album(id), cx)));
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.scope == Scope::Album(id) && this.board_active() {
+                            this.close_board(cx); // back to the album's grid
+                        } else {
+                            this.set_scope(Scope::Album(id), cx)
+                        }
+                    }));
                 body = body.child(row);
             }
         }
@@ -185,25 +288,35 @@ impl Photos {
             .into_any_element();
         body = body.child(self.section("Boards", true, Some(add_board), cx));
         if !self.folded("Boards") {
-            let boards: Vec<_> = self.boards.list.iter().filter(|b| b.album_id.is_none()).cloned().collect();
+            // Album boards are made empty on first look; they show once something is on them.
+            let boards: Vec<_> = self.boards.list.iter().filter(|b| b.album_id.is_none() || b.photos > 0 || self.board_showing(b)).cloned().collect();
             for (i, b) in boards.iter().enumerate() {
                 let id = b.id;
-                let current = self.scope == Scope::Board(id);
+                let album = b.album_id;
+                let current = self.board_showing(b);
                 let icon = match b.cover_id.as_deref().and_then(|c| self.lib.get(c)).cloned().and_then(|it| self.thumbs.get(&it, (18.0 * scale) as u32)) {
                     Some(t) => img(t).size(px(18.)).rounded(px(4.)).object_fit(ObjectFit::Cover).into_any_element(),
                     None => symbol("board-frame", 16., if current { pal().accent } else { pal().text_dim }),
                 };
                 let row = chrome::sidebar_item_with(("board", i), icon, b.name.clone(), current)
                     .child(count_label((b.photos > 0).then_some(b.photos)))
-                    .drag_over::<organize::Dragged>(|s, _, _, _| s.bg(rgba(pal().accent_drop)))
-                    .on_drop(cx.listener(move |this, d: &organize::Dragged, _, cx| {
-                        let ids = d.ids.borrow().clone();
-                        this.add_photos_to_board(id, ids, cx);
-                    }))
+                    .when(album.is_some(), |d| d.tooltip(lumen_ui::controls::tip("The album's board")))
+                    // an album's board only holds the album's photos
+                    .when(album.is_none(), |d| {
+                        d.drag_over::<organize::Dragged>(|s, _, _, _| s.bg(rgba(pal().accent_drop))).on_drop(cx.listener(move |this, d: &organize::Dragged, _, cx| {
+                            let ids = d.ids.borrow().clone();
+                            this.add_photos_to_board(id, ids, cx);
+                        }))
+                    })
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, w, cx| this.board_row_menu(id, ev.position, w, cx)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_scope(Scope::Board(id), cx)));
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_board(id, cx)));
                 body = body.child(row);
             }
+        }
+
+        body = body.child(self.section("Folders", true, None, cx));
+        if !self.folded("Folders") {
+            body = body.children(self.folder_rows(cx));
         }
 
         let galleries = self.share.galleries.clone().unwrap_or_default();

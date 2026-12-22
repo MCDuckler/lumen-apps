@@ -145,8 +145,12 @@ pub enum Scope {
     Duplicates,
     /// The last import batches (card or upload), one section each.
     Imported,
+    /// Every album, as covers (`albums.rs`); holds no photos itself.
+    Albums,
     /// A Photoshopper album (can feed a published gallery).
     Album(i64),
+    /// A folder on disk and everything below it (`folder_key` of its path).
+    Folder(u64),
     /// A free board (photos from anywhere laid out on a canvas).
     Board(i64),
 }
@@ -176,7 +180,9 @@ impl Scope {
             Scope::Deleted => "Recently Deleted",
             Scope::Duplicates => "Duplicates",
             Scope::Imported => "Recently Imported",
+            Scope::Albums => "Albums",
             Scope::Album(_) => "Album",
+            Scope::Folder(_) => "Folder",
             Scope::Board(_) => "Board",
         }
     }
@@ -193,7 +199,9 @@ impl Scope {
             Scope::Deleted => "user-trash",
             Scope::Duplicates => "edit-copy",
             Scope::Imported => "folder-download",
+            Scope::Albums => "view-grid",
             Scope::Album(_) => "folder-pictures",
+            Scope::Folder(_) => "folder",
             Scope::Board(_) => "board-frame",
         }
     }
@@ -220,8 +228,11 @@ impl Source {
 
 impl Scope {
     pub fn admits(self, it: &Item) -> bool {
+        if self == Scope::Albums {
+            return false;
+        }
         // Membership collections: everything still in the library (shown with its marks).
-        if matches!(self, Scope::Album(_) | Scope::Board(_) | Scope::Duplicates | Scope::Imported) {
+        if matches!(self, Scope::Album(_) | Scope::Folder(_) | Scope::Board(_) | Scope::Duplicates | Scope::Imported) {
             return it.deleted_at.is_none() && (it.pair_id.is_none() || self == Scope::Duplicates) && (!it.hidden || self == Scope::Duplicates);
         }
         if self == Scope::Deleted {
@@ -250,6 +261,69 @@ impl Scope {
             Scope::Raw => it.kind == "raw",
             Scope::Edited => it.has_edit,
             _ => unreachable!(),
+        }
+    }
+}
+
+/// One row of the Folders section.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FolderNode {
+    pub key: u64,
+    /// Absolute, without a trailing slash.
+    pub path: String,
+    pub name: String,
+    /// 0 = directly below the shared root.
+    pub depth: usize,
+    pub count: usize,
+    pub has_children: bool,
+    pub parent: Option<u64>,
+}
+
+/// A folder's stable id (FNV-1a of its path): the same folder keeps it when others come and go.
+pub fn folder_key(path: &str) -> u64 {
+    path.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
+}
+
+fn in_dir(path: &str, dir: &str) -> bool {
+    path.len() > dir.len() + 1 && path.starts_with(dir) && path.as_bytes()[dir.len()] == b'/'
+}
+
+fn leaf(dir: &str) -> &str {
+    dir.rsplit_once('/').map(|(_, l)| l).unwrap_or(dir)
+}
+
+/// Case-insensitive, with runs of digits compared as numbers.
+pub fn natural(a: &str, b: &str) -> std::cmp::Ordering {
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (x.peek().copied(), y.peek().copied()) {
+            (None, None) => return a.cmp(b),
+            (None, _) => return std::cmp::Ordering::Less,
+            (_, None) => return std::cmp::Ordering::Greater,
+            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
+                let take = |it: &mut std::iter::Peekable<std::str::Chars>| {
+                    let mut s = String::new();
+                    while let Some(c) = it.peek().copied().filter(|c| c.is_ascii_digit()) {
+                        s.push(c);
+                        it.next();
+                    }
+                    s
+                };
+                let (m, n) = (take(&mut x), take(&mut y));
+                let (m, n) = (m.trim_start_matches('0'), n.trim_start_matches('0'));
+                let o = m.len().cmp(&n.len()).then_with(|| m.cmp(n));
+                if o != std::cmp::Ordering::Equal {
+                    return o;
+                }
+            }
+            (Some(c), Some(d)) => {
+                let o = c.to_lowercase().cmp(d.to_lowercase());
+                if o != std::cmp::Ordering::Equal {
+                    return o;
+                }
+                x.next();
+                y.next();
+            }
         }
     }
 }
@@ -325,6 +399,66 @@ impl Library {
         v
     }
 
+    /// What a folder shows: every item at or below `dir` (library order).
+    pub fn view_folder(&self, scope: Scope, dir: &str, source: Source) -> Vec<usize> {
+        self.items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| scope.admits(it) && source.admits(it) && it.path.as_deref().is_some_and(|p| in_dir(p, dir)))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// The folders the library's files are in, as a tree below the folder they all share,
+    /// depth first, names in natural order ("2" before "10"). Counts include subfolders and
+    /// follow `source`; folders whose photos are all hidden or deleted are left out.
+    pub fn folders(&self, source: Source) -> Vec<FolderNode> {
+        let probe = Scope::Folder(0);
+        let dirs: Vec<&str> = self
+            .items
+            .iter()
+            .filter(|it| probe.admits(it) && source.admits(it))
+            .filter_map(|it| it.path.as_deref().and_then(|p| p.rsplit_once('/')).map(|(d, _)| d))
+            .collect();
+        let Some(first) = dirs.first() else { return Vec::new() };
+        // the deepest folder every file is in
+        let mut root: Vec<&str> = first.split('/').collect();
+        for d in &dirs[1..] {
+            let n = root.iter().zip(d.split('/')).take_while(|(a, b)| *a == b).count();
+            root.truncate(n);
+        }
+        let root = root.join("/");
+        let mut count: HashMap<&str, usize> = HashMap::new();
+        for d in &dirs {
+            let mut cur: &str = d;
+            while cur.len() > root.len() {
+                *count.entry(cur).or_default() += 1;
+                match cur.rsplit_once('/') {
+                    Some((up, _)) => cur = up,
+                    None => break,
+                }
+            }
+        }
+        let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+        for d in count.keys() {
+            let up = d.rsplit_once('/').map(|(u, _)| u).unwrap_or("");
+            children.entry(if up.len() <= root.len() { root.as_str() } else { up }).or_default().push(d);
+        }
+        for v in children.values_mut() {
+            v.sort_by(|a, b| natural(leaf(a), leaf(b)));
+        }
+        let mut out = Vec::new();
+        let mut stack: Vec<(&str, usize, Option<u64>)> = children.get(root.as_str()).map(|v| v.iter().rev().map(|d| (*d, 0, None)).collect()).unwrap_or_default();
+        while let Some((d, depth, parent)) = stack.pop() {
+            let key = folder_key(d);
+            let kids = children.get(d);
+            out.push(FolderNode { key, path: d.to_string(), name: leaf(d).to_string(), depth, count: count[d], has_children: kids.is_some(), parent });
+            if let Some(k) = kids {
+                stack.extend(k.iter().rev().map(|c| (*c, depth + 1, Some(key))));
+            }
+        }
+        out
+    }
 
     pub fn count(&self, scope: Scope, source: Source) -> usize {
         self.items.iter().filter(|it| scope.admits(it) && (scope == Scope::Deleted || source.admits(it))).count()
@@ -618,5 +752,39 @@ mod tests {
         assert_eq!(exposure_label(0.004), "1/250 s");
         assert_eq!(exposure_label(2.5), "2.5 s");
         assert_eq!(when_label(Some("2026:12:10 14:03:00")), "Thursday, 10 December 2026 · 14:03");
+    }
+
+    #[test]
+    fn folder_tree_and_view() {
+        let at = |id: &str, path: &str| {
+            let mut it = item(id, "2026:01:01 00:00:00");
+            it.path = Some(path.into());
+            it
+        };
+        let mut hidden = at("h", "/p/Hidden/x.jpg");
+        hidden.hidden = true;
+        let lib = Library::new(
+            vec![
+                at("a", "/p/M/10/a.arw"),
+                at("b", "/p/M/2/b.arw"),
+                at("c", "/p/M/2/c.arw"),
+                at("d", "/p/alpha/d.jpg"),
+                at("e", "/p/root.jpg"),
+                hidden,
+            ],
+            1,
+        );
+        let f = lib.folders(Source::All);
+        let rows: Vec<(String, usize, usize)> = f.iter().map(|n| (n.name.clone(), n.depth, n.count)).collect();
+        // below the shared root /p, natural order, counts include subfolders, hidden left out
+        assert_eq!(rows, vec![("alpha".into(), 0, 1), ("M".into(), 0, 3), ("2".into(), 1, 2), ("10".into(), 1, 1)]);
+        assert_eq!(f[2].parent, Some(folder_key("/p/M")));
+        assert!(f[1].has_children && !f[2].has_children);
+        let ids = |v: Vec<usize>| v.iter().map(|&i| lib.items[i].id.clone()).collect::<Vec<_>>();
+        let mut m = ids(lib.view_folder(Scope::Folder(0), "/p/M", Source::All));
+        m.sort();
+        assert_eq!(m, vec!["a", "b", "c"]);
+        // "/p/M" must not match "/p/Mx…"
+        assert!(lib.view_folder(Scope::Folder(0), "/p/al", Source::All).is_empty());
     }
 }

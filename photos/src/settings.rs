@@ -1,6 +1,6 @@
 //! Remembered choices: ~/.config/lumen/photos.conf, `key=value` lines.
 
-use crate::{browse::Sort, layout::Arrange, library::Source};
+use crate::{albums::{self, AlbumSort}, browse::Sort, layout::Arrange, library::Source};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
@@ -18,11 +18,14 @@ pub struct Settings {
     pub stacks: bool,
     /// Print frame around photos (grid and viewer).
     pub frame: crate::frames::Frame,
+    /// The Albums page: order and cover size.
+    pub albums_sort: AlbumSort,
+    pub albums_card: f32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { size: (1180., 760.), arrange: Arrange::Square, tile: 150., source: Source::All, ratings: false, sidebar: true, folded: Vec::new(), sort: Sort::Newest, stacks: true, frame: Default::default() }
+        Settings { size: (1180., 760.), arrange: Arrange::Square, tile: 150., source: Source::All, ratings: false, sidebar: true, folded: Vec::new(), sort: Sort::Newest, stacks: true, frame: Default::default(), albums_sort: AlbumSort::Name, albums_card: albums::DEFAULT_CARD }
     }
 }
 
@@ -51,6 +54,8 @@ pub fn parse(text: &str) -> Settings {
             ("sort", v) => s.sort = Sort::ALL.into_iter().find(|x| format!("{x:?}").to_lowercase() == v).unwrap_or_default(),
             ("stacks", v) => s.stacks = v != "0",
             ("frame", v) => s.frame = crate::frames::Frame::parse(v),
+            ("albums_sort", v) => s.albums_sort = AlbumSort::parse(v),
+            ("albums_card", v) => s.albums_card = v.parse::<f32>().unwrap_or(albums::DEFAULT_CARD).clamp(albums::MIN_CARD, albums::MAX_CARD),
             ("folded", v) => s.folded = v.split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect(),
             _ => {}
         }
@@ -60,7 +65,7 @@ pub fn parse(text: &str) -> Settings {
 
 pub fn format(s: &Settings) -> String {
     format!(
-        "size={}x{}\narrange={}\ntile={:.0}\nsource={}\nratings={}\nsidebar={}\nfolded={}\nsort={}\nstacks={}\nframe={}\n",
+        "size={}x{}\narrange={}\ntile={:.0}\nsource={}\nratings={}\nsidebar={}\nfolded={}\nsort={}\nstacks={}\nframe={}\nalbums_sort={}\nalbums_card={:.0}\n",
         s.size.0.round(),
         s.size.1.round(),
         match s.arrange {
@@ -79,6 +84,8 @@ pub fn format(s: &Settings) -> String {
         format!("{:?}", s.sort).to_lowercase(),
         s.stacks as u8,
         s.frame.key(),
+        s.albums_sort.key(),
+        s.albums_card,
     )
 }
 
@@ -99,7 +106,7 @@ mod tests {
     use super::*;
     #[test]
     fn round_trip() {
-        let s = Settings { size: (1400., 900.), arrange: Arrange::Justified, tile: 220., source: Source::Pictures, ratings: true, sidebar: false, folded: vec!["Albums".into(), "Galleries".into()], sort: Sort::Rating, stacks: false, frame: crate::frames::Frame::Darkroom };
+        let s = Settings { size: (1400., 900.), arrange: Arrange::Justified, tile: 220., source: Source::Pictures, ratings: true, sidebar: false, folded: vec!["Albums".into(), "Galleries".into()], sort: Sort::Rating, stacks: false, frame: crate::frames::Frame::Darkroom, albums_sort: AlbumSort::Recent, albums_card: 260. };
         assert_eq!(parse(&format(&s)), s);
         assert_eq!(parse("tile=99999\nsize=10x10"), Settings { tile: crate::MAX_TILE, size: (560., 380.), ..Default::default() });
     }

@@ -441,7 +441,7 @@ fn badge_row(bottom: bool) -> gpui::Div {
 pub use crate::sidebar::group;
 
 /// A centred icon, title and hint for a view with nothing in it.
-fn empty_state(icon: &str, title: &str, hint: &str) -> AnyElement {
+pub(crate) fn empty_state(icon: &str, title: &str, hint: &str) -> AnyElement {
     div()
         .size_full()
         .flex()
@@ -563,6 +563,7 @@ impl Render for Photos {
             (Status::Starting, true) => empty_state("emblem-photos", "Starting the library…", ""),
             (Status::Loading(n), true) => empty_state("emblem-photos", "Loading the library…", &group_photos(*n)),
             (Status::Offline(e), true) => empty_state("network-offline", "Photos can't reach the library", e),
+            _ if self.in_albums() => self.albums_el(window, cx),
             _ if self.view.is_empty() => self.empty_view(),
             _ => {
                 let _s = crate::perf::span("grid");
@@ -618,6 +619,10 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_add_to_board))
             .on_action(cx.listener(Self::on_toggle_board))
             .on_action(cx.listener(Self::on_new_board))
+            .on_action(cx.listener(Self::on_show_albums))
+            .on_action(cx.listener(Self::on_albums_by_name))
+            .on_action(cx.listener(Self::on_albums_by_recent))
+            .on_action(cx.listener(Self::on_albums_by_size))
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_select_all))
             .on_action(cx.listener(Self::on_deselect))
@@ -684,6 +689,7 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_open_default))
             .on_action(cx.listener(Self::on_publish_album))
             .on_action(cx.listener(Self::on_copy_gallery_link))
+            .on_action(cx.listener(Self::on_airdrop_gallery_link))
             .on_action(cx.listener(Self::on_open_gallery))
             .on_action(cx.listener(Self::on_sync_gallery))
             .on_action(cx.listener(Self::on_gallery_qr))

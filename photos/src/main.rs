@@ -3,6 +3,7 @@
 //! Plans: ../plans/photos.md (built phases), ../plans/photos-complete.md (parity + UI revision). The look and window frame come from lumen-ui.
 
 mod activity;
+mod albums;
 mod board;
 mod dev;
 mod batch_film;
@@ -46,10 +47,10 @@ actions!(
         Rate3, Rate4, Rate5, Trash, Restore, Open, Close, Quit, ToggleZoom, ToggleInfo, EditPhoto, NewAlbum,
         AddToAlbum, RemoveFromAlbum, RenameAlbum, DeleteAlbum, Undo, Redo, ShowInFiles, TrashForce, SheetConfirm,
         SheetCancel, RotateLeft, RotateRight, CopyAdjustments, PasteAdjustments, Cull, ToggleStrip, ToggleUnrated,
-        ExportPhotos, CopyPhotos, SetWallpaper, OpenDefault, PublishAlbum, CopyGalleryLink, OpenGallery, SyncGallery,
+        ExportPhotos, CopyPhotos, SetWallpaper, OpenDefault, PublishAlbum, CopyGalleryLink, AirDropGalleryLink, OpenGallery, SyncGallery,
         GalleryQr, Unpublish, Search, Keywords, ToggleRatings, ToggleSidebar, ShowShortcuts, GoBack, GoForward,
         ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, SplitEdit, EditInWeb, CropMode, LooksMode, ConvertLutsToFilm, UndoFilmConversion, AdjustDates, ToggleStacks, CycleFrame, ShowActivity, ComparePhotos, ShowSimilar, KeepOnlyInBurst,
-        PresetApply, PresetUpdate, PresetApplyLinked, PresetRename, PresetDelete, ToggleBoard, NewBoard
+        PresetApply, PresetUpdate, PresetApplyLinked, PresetRename, PresetDelete, ToggleBoard, NewBoard, ShowAlbums, AlbumsByName, AlbumsByRecent, AlbumsBySize
     ]
 );
 
@@ -180,12 +181,17 @@ pub struct Photos {
     sidebar_on: bool,
     pub folded: Vec<String>,
     pub counts: sidebar::Counts,
+    pub folder_tree: sidebar::FolderTree,
+    /// Folders unfolded in the sidebar (`folder_key`s).
+    pub open_dirs: HashSet<u64>,
     /// Places visited (Alt+← / Alt+→).
     back: Vec<Scope>,
     forward: Vec<Scope>,
     tx: futures::channel::mpsc::UnboundedSender<Msg>,
     /// Boards (Freeform-style canvases): the sidebar's list and the open one.
     pub boards: board::view::Boards,
+    /// The Albums page.
+    pub albums: albums::Overview,
 }
 
 impl Photos {
@@ -260,10 +266,13 @@ impl Photos {
             sidebar_on: saved.sidebar,
             folded: saved.folded.clone(),
             counts: Default::default(),
+            folder_tree: Default::default(),
+            open_dirs: HashSet::new(),
             back: Vec::new(),
             forward: Vec::new(),
             tx,
             boards: Default::default(),
+            albums: albums::Overview { sort: saved.albums_sort, card: saved.albums_card, ..Default::default() },
         };
         // Messages from the workers and the event stream, applied on the UI thread.
         cx.spawn(async move |this, cx| {
@@ -421,6 +430,8 @@ impl Photos {
             folded: self.folded.clone(),
             sort: self.sort,
             stacks: self.stack_bursts,
+            albums_sort: self.albums.sort,
+            albums_card: self.albums.card,
         }
     }
 
@@ -528,6 +539,7 @@ impl Photos {
         }
         self.view_dirty = false;
         self.group_keys = None;
+        self.albums.facts.clear();
         // the board shows: its photos in reading order are what the viewer walks through
         if let Some(order) = self.board_view_order() {
             self.view = order;
@@ -546,7 +558,11 @@ impl Photos {
         let manual = matches!(self.scope, Scope::Album(a) if self.album(a).and_then(|x| x.order_mode.as_deref()) == Some("manual"));
         self.view = match self.scope {
             Scope::Album(id) => self.org.members.get(&id).map(|m| self.lib.view_members(self.scope, m, manual, self.source)).unwrap_or_default(),
-            Scope::Board(_) => Vec::new(),
+            Scope::Board(_) | Scope::Albums => Vec::new(),
+            Scope::Folder(key) => match self.folder_path(key) {
+                Some(dir) => self.lib.view_folder(self.scope, &dir, self.source),
+                None => Vec::new(),
+            },
             Scope::Duplicates => {
                 let groups = self.org.dups.clone().unwrap_or_default();
                 let flat: Vec<String> = groups.iter().flatten().cloned().collect();
@@ -699,6 +715,9 @@ impl Photos {
     /// Zooms All Photos by `factor` around a point of the viewport (None: its centre). Past the
     /// smallest tile it moves out to Months (then Years); Months/Years zoom in back.
     pub fn zoom(&mut self, factor: f32, at: Option<(f32, f32)>, cx: &mut Context<Self>) {
+        if self.in_albums() {
+            return self.zoom_albums(factor, cx);
+        }
         let vp = self.viewport.get();
         let (px, py) = at.unwrap_or((vp.w / 2.0, vp.h / 2.0));
         let content = (px, py + self.scroll_y());
@@ -826,12 +845,18 @@ impl Photos {
         if self.board_open() {
             self.close_board(cx);
         }
+        // a search for an album's name must not go on to filter its photos (nor the other way)
+        if self.in_albums() != (s == Scope::Albums) {
+            self.close_search(cx);
+        }
+        self.org.menu_album = None;
         self.scope = s;
         self.viewer = None;
         self.sel_before_viewer = None;
         match s {
             Scope::Board(id) => self.open_board(Some(id), None, cx),
             Scope::Album(id) if !self.org.members.contains_key(&id) => self.load_members(id, cx),
+            Scope::Albums => self.load_all_members(cx),
             Scope::Duplicates => self.load_duplicates(cx),
             Scope::Imported => self.load_imports(cx),
             _ => {}
@@ -916,6 +941,9 @@ impl Photos {
     }
 
     fn step(&mut self, dir: Dir, extend: bool, cx: &mut Context<Self>) {
+        if self.in_albums() {
+            return self.step_albums(dir, cx);
+        }
         if self.level != Level::All || self.view.is_empty() {
             return;
         }
@@ -1164,6 +1192,9 @@ impl Photos {
     }
     /// Page Up / Down: the cursor a screen up or down (Shift: extend the selection).
     fn page(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
+        if self.in_albums() {
+            return self.page_albums(down, cx);
+        }
         if self.level != Level::All || self.viewer.is_some() || self.view.is_empty() {
             return;
         }
@@ -1201,6 +1232,9 @@ impl Photos {
     }
     /// Home / End (Shift: extend the selection to there).
     fn jump_end(&mut self, end: bool, extend: bool, cx: &mut Context<Self>) {
+        if self.in_albums() {
+            return self.jump_albums(end, cx);
+        }
         if self.level != Level::All || self.viewer.is_some() || self.view.is_empty() {
             return;
         }
@@ -1461,20 +1495,12 @@ impl Photos {
         }
     }
     fn on_rename_album(&mut self, _: &RenameAlbum, _: &mut Window, cx: &mut Context<Self>) {
-        let a = self.org.menu_album.take().or(match self.scope {
-            Scope::Album(a) => Some(a),
-            _ => None,
-        });
-        if let Some(a) = a {
+        if let Some(a) = self.gesture_album() {
             self.start_rename_album(a, cx);
         }
     }
     fn on_delete_album(&mut self, _: &DeleteAlbum, _: &mut Window, cx: &mut Context<Self>) {
-        let a = self.org.menu_album.take().or(match self.scope {
-            Scope::Album(a) => Some(a),
-            _ => None,
-        });
-        if let Some(album) = a {
+        if let Some(album) = self.gesture_album() {
             self.org.sheet = Some(organize::Sheet::ConfirmDelete { album });
             cx.notify();
         }
@@ -1515,6 +1541,9 @@ impl Photos {
     fn on_copy_gallery_link(&mut self, _: &CopyGalleryLink, _: &mut Window, cx: &mut Context<Self>) {
         self.copy_gallery_link(cx)
     }
+    fn on_airdrop_gallery_link(&mut self, _: &AirDropGalleryLink, _: &mut Window, cx: &mut Context<Self>) {
+        self.airdrop_gallery_link(cx)
+    }
     fn on_open_gallery(&mut self, _: &OpenGallery, _: &mut Window, _: &mut Context<Self>) {
         self.open_gallery()
     }
@@ -1551,6 +1580,9 @@ impl Photos {
     }
 
     fn on_open(&mut self, _: &Open, _: &mut Window, cx: &mut Context<Self>) {
+        if self.in_albums() {
+            return self.open_album_at_cursor(cx);
+        }
         if self.comparing() {
             return self.compare_pick(cx);
         }
@@ -1658,6 +1690,22 @@ impl Photos {
     }
     fn on_toggle_board(&mut self, _: &ToggleBoard, _: &mut Window, cx: &mut Context<Self>) {
         self.toggle_album_board(cx)
+    }
+    fn on_show_albums(&mut self, _: &ShowAlbums, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_scope(Scope::Albums, cx)
+    }
+    fn on_albums_by_name(&mut self, _: &AlbumsByName, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_album_sort(albums::AlbumSort::Name, cx)
+    }
+    fn on_albums_by_recent(&mut self, _: &AlbumsByRecent, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_album_sort(albums::AlbumSort::Recent, cx)
+    }
+    fn on_albums_by_size(&mut self, _: &AlbumsBySize, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_album_sort(albums::AlbumSort::Size, cx)
+    }
+    /// The album's back button: to the page it was opened from.
+    pub fn came_from_albums(&self) -> bool {
+        matches!(self.scope, Scope::Album(_)) && self.back.last() == Some(&Scope::Albums)
     }
     fn on_new_board(&mut self, _: &NewBoard, _: &mut Window, cx: &mut Context<Self>) {
         self.new_board(cx)

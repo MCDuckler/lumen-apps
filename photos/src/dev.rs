@@ -140,6 +140,7 @@ impl Photos {
                             let s = match (it.next(), it.next().and_then(|n| n.parse::<i64>().ok())) {
                                 (Some("album"), Some(id)) => crate::library::Scope::Album(id),
                                 (Some("board"), Some(id)) => crate::library::Scope::Board(id),
+                                (Some("albums"), _) => crate::library::Scope::Albums,
                                 _ => crate::library::Scope::Library,
                             };
                             t.set_scope(s, cx);
