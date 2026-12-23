@@ -13,6 +13,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Super+C / V / X / Z / A", "Copy, paste, cut, undo, select all (as Ctrl)"),
     ("Super+Shift+3", "Screenshot to ~/Pictures/Screenshots"),
     ("Super+Shift+4", "Screenshot of a region"),
+    ("Super+Shift+N", "Next AirPods noise control mode"),
     ("Super+Space", "Next keyboard layout"),
     ("Ctrl+Alt+Backspace", "Quit Lumen"),
 ];

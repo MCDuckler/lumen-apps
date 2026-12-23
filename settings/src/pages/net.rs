@@ -238,6 +238,13 @@ impl Settings {
                     self.run("bt-name", move || cmd::bt_alias(&n), cx);
                 }
             }
+            ("pods-name", InputEvent::Submit) => {
+                let n = text.trim().to_string();
+                if let (false, Some(p)) = (n.is_empty(), self.st.pods.first()) {
+                    let mac = p.mac.clone();
+                    self.run("pods-name", move || cmd::pods_rename(&mac, &n), cx);
+                }
+            }
             ("vpn-file", InputEvent::Submit) => {
                 let p = text.trim().to_string();
                 self.run("vpn-import", move || cmd::vpn_import(&p), cx);
@@ -335,6 +342,46 @@ fn bt_symbol(icon: &str) -> &'static str {
     }
 }
 
+/// Connected AirPods: batteries, noise control and what they do by themselves.
+fn pods_rows(s: &mut Settings, p: &lumen_status::Pods, rename: bool, window: &mut Window, cx: &mut Context<Settings>) -> Vec<AnyElement> {
+    use lumen_status::Noise;
+    let mut v = Vec::new();
+    let cells = lumen_status::present::pods_text(p);
+    if !cells.is_empty() {
+        v.push(row("Battery", value(cells)).into_any_element());
+    }
+    if !p.modes.is_empty() {
+        let labels: Vec<&str> = p.modes.iter().map(|m| match m {
+            Noise::Off => "Off",
+            Noise::Transparency => "Transparency",
+            Noise::Adaptive => "Adaptive",
+            Noise::Cancel => "Cancellation",
+        }).collect();
+        let sel = p.modes.iter().position(|m| Some(*m) == p.noise).unwrap_or(usize::MAX);
+        let (mac, modes) = (p.mac.clone(), p.modes.clone());
+        v.push(row("Noise Control", seg(format!("pods-noise-{}", p.mac), &labels, sel, window, cx, move |_, i, _| {
+            let (mac, mode) = (mac.clone(), modes[i]);
+            cmd::bg(move || cmd::pods_noise(&mac, mode));
+        })).into_any_element());
+    }
+    if let Some(on) = p.conversation {
+        let mac = p.mac.clone();
+        v.push(row_sub("Conversation Awareness", "Turns the sound down and lets voices in while you talk", toggle(format!("pods-conv-{}", p.mac), on, window, cx, move |_, v, _| {
+            let mac = mac.clone();
+            cmd::bg(move || cmd::pods_conversation(&mac, v));
+        })).into_any_element());
+    }
+    v.push(row_sub("Automatic Ear Detection", "Pauses when you take one out, goes on when it is back", conf_toggle("pods_ear_pause", true, s, window, cx)).into_any_element());
+    if p.switching {
+        v.push(row_sub("Switch Automatically", "Playing here takes the sound from your iPhone, and the other way round", conf_toggle("pods_switch", true, s, window, cx)).into_any_element());
+    }
+    if rename {
+        let f = s.field("pods-name", &p.name, false, cx);
+        v.push(row_sub("Name", "On all your devices (Enter to save)", div().flex().items_center().gap(px(6.)).child(field_box(f, 200.)).child(state_or(s, "pods-name", none()))).into_any_element());
+    }
+    v
+}
+
 pub fn bluetooth(s: &mut Settings, window: &mut Window, cx: &mut Context<Settings>) -> AnyElement {
     let st = s.st.clone();
     let mut col = div().flex().flex_col().child(header(Page::Bluetooth, "Connect headphones, mice, keyboards and controllers."));
@@ -356,12 +403,16 @@ pub fn bluetooth(s: &mut Settings, window: &mut Window, cx: &mut Context<Setting
     if !on {
         return col.into_any_element();
     }
+    for (i, p) in st.pods.iter().enumerate() {
+        col = col.child(section(p.name.clone())).child(rows(pods_rows(s, p, i == 0, window, cx)));
+    }
     let mine: Vec<_> = bt.devices.iter().filter(|d| d.paired).cloned().collect();
     let mut v = Vec::new();
     for d in &mine {
         let (mac, mac2, mac3) = (d.mac.clone(), d.mac.clone(), d.mac.clone());
         let key = format!("bt:{}", d.mac);
-        let sub = match (d.connected, d.battery) {
+        let told = st.pods.iter().any(|p| p.mac == d.mac);
+        let sub = match (d.connected, d.battery.filter(|_| !told)) {
             (true, Some(b)) => format!("Connected · Battery {b}%"),
             (true, None) => "Connected".into(),
             _ => "Not Connected".into(),

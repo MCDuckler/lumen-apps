@@ -198,7 +198,7 @@ impl Page {
         match self {
             Page::Wifi => "wireless wlan network join password hidden known forget internet ssid hotspot",
             Page::Network => "ethernet wired lan vpn wireguard openvpn import proxy ip dns airplane",
-            Page::Bluetooth => "pair devices headphones airpods mouse keyboard controller connect",
+            Page::Bluetooth => "pair devices headphones airpods mouse keyboard controller connect noise cancellation transparency",
             Page::Notifications => "banners previews alerts apps badges sounds",
             Page::Sound => "volume output input microphone speakers headphones alert balance mute apps",
             Page::Focus => "do not disturb dnd schedule quiet",
