@@ -136,9 +136,9 @@ fn overlays_match_the_server() {
     let (max, mean) = stats("film border", &got, &want);
     assert!(max <= 2 && mean < 0.1, "film border differs");
 
-    if let Ok(font) = std::fs::read(STAMP_FONT) {
+    {
         let mut got = base8.clone();
-        date_stamp(&mut got, w, h, meta["stamp"].as_str().unwrap(), &font);
+        date_stamp(&mut got, w, h, meta["stamp"].as_str().unwrap(), STAMP_FONT);
         let (want, _, _) = rgb8("ov_stamp.png");
         let (_, mean) = stats("date stamp (unhinted)", &got, &want);
         assert!(mean < 1.0, "date stamp far off");

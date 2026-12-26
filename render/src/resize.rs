@@ -20,8 +20,8 @@ fn lanczos(x: f64) -> f64 {
     if (-3.0..3.0).contains(&x) { sinc(x) * sinc(x / 3.0) } else { 0.0 }
 }
 
-/// Per output pixel: first input index and fixed-point weights (Pillow's precompute_coeffs).
-fn coeffs(in_size: usize, out_size: usize) -> Vec<(usize, Vec<i32>)> {
+/// Per output pixel: first input index and weights (Pillow's precompute_coeffs).
+fn weights(in_size: usize, out_size: usize) -> Vec<(usize, Vec<f64>)> {
     let scale = in_size as f64 / out_size as f64;
     let filterscale = scale.max(1.0);
     let support = 3.0 * filterscale;
@@ -36,16 +36,46 @@ fn coeffs(in_size: usize, out_size: usize) -> Vec<(usize, Vec<i32>)> {
             if total != 0.0 {
                 w.iter_mut().for_each(|v| *v /= total);
             }
-            let fixed = w
-                .iter()
-                .map(|v| {
-                    let f = v * (1u64 << PRECISION_BITS) as f64;
-                    (if f < 0.0 { f - 0.5 } else { f + 0.5 }) as i32
-                })
-                .collect();
-            (xmin, fixed)
+            (xmin, w)
         })
         .collect()
+}
+
+/// [`weights`] in Pillow's fixed point.
+fn coeffs(in_size: usize, out_size: usize) -> Vec<(usize, Vec<i32>)> {
+    let fix = |v: f64| {
+        let f = v * (1u64 << PRECISION_BITS) as f64;
+        (if f < 0.0 { f - 0.5 } else { f + 0.5 }) as i32
+    };
+    weights(in_size, out_size).into_iter().map(|(x, w)| (x, w.into_iter().map(fix).collect())).collect()
+}
+
+/// Lanczos resample of float RGB (Pillow's mode F, per channel); negative overshoot clipped.
+pub fn resample_f32(src: &[[f32; 3]], w: usize, h: usize, ow: usize, oh: usize) -> Vec<[f32; 3]> {
+    let sum = |it: &mut dyn Iterator<Item = ([f32; 3], f64)>| {
+        let mut a = [0.0f64; 3];
+        for (p, k) in it {
+            for c in 0..3 {
+                a[c] += p[c] as f64 * k;
+            }
+        }
+        a.map(|v| v as f32)
+    };
+    let kx = weights(w, ow);
+    let mut tmp = vec![[0.0f32; 3]; ow * h];
+    tmp.par_chunks_mut(ow).enumerate().for_each(|(y, row)| {
+        for (o, (x0, wt)) in row.iter_mut().zip(&kx) {
+            *o = sum(&mut src[y * w + x0..].iter().copied().zip(wt.iter().copied()));
+        }
+    });
+    let ky = weights(h, oh);
+    let mut out = vec![[0.0f32; 3]; ow * oh];
+    out.par_chunks_mut(ow).zip(&ky).for_each(|(row, (y0, wt))| {
+        for (x, o) in row.iter_mut().enumerate() {
+            *o = sum(&mut wt.iter().enumerate().map(|(i, k)| (tmp[(y0 + i) * ow + x], *k))).map(|v| v.max(0.0));
+        }
+    });
+    out
 }
 
 #[inline]

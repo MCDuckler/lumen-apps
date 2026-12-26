@@ -254,8 +254,8 @@ pub fn stamp_text(custom: Option<&str>, capture_dt: Option<&str>, today: (i32, u
     format!("'{:02} {:02} {:02}", today.0.rem_euclid(100), today.1, today.2)
 }
 
-/// The font the server stamps with.
-pub const STAMP_FONT: &str = "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf";
+/// The font of the date stamp.
+pub const STAMP_FONT: &[u8] = include_bytes!("../assets/DejaVuSansMono-Bold.ttf");
 
 /// Draws the orange date stamp in the bottom-right corner, with a drop shadow.
 pub fn date_stamp(base: &mut [u8], w: usize, h: usize, text: &str, font_data: &[u8]) {

@@ -4,6 +4,6 @@ fn main() {
     let i = image::open(&a[1]).unwrap().to_rgb8();
     let (w, h) = (i.width() as usize, i.height() as usize);
     let mut px = i.into_raw();
-    date_stamp(&mut px, w, h, &a[3], &std::fs::read(STAMP_FONT).unwrap());
+    date_stamp(&mut px, w, h, &a[3], STAMP_FONT);
     image::RgbImage::from_raw(w as u32, h as u32, px).unwrap().save(&a[2]).unwrap();
 }
