@@ -47,6 +47,9 @@ impl Photos {
                 // Enter: on to the results (the keyboard moves through the grid).
                 InputEvent::Submit => {
                     this.org.focus_next = Some(this.focus.clone());
+                    if this.in_albums() {
+                        return this.open_album_at_cursor(cx);
+                    }
                     if this.cursor.is_none() && !this.view.is_empty() {
                         this.cursor = Some(0);
                     }
@@ -329,6 +332,10 @@ impl Photos {
         let sub = cx.subscribe(&input, |this, input, ev: &InputEvent, cx| match ev {
             InputEvent::Submit => {
                 let text = input.read(cx).text().to_string();
+                // nothing typed: done
+                if text.trim().is_empty() {
+                    return this.sheet_confirm(cx);
+                }
                 if let Some(Sheet::Keywords { ids, .. }) = &this.org.sheet {
                     let ids = ids.clone();
                     this.set_keyword(ids, &text, true, cx);

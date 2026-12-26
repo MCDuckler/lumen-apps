@@ -105,7 +105,8 @@ pub enum Sheet {
     ConfirmDeleteBoard { board: i64 },
     ConfirmFrameAlbums { jobs: Vec<crate::board::view::FrameAlbum> },
     ConfirmDelete { album: i64 },
-    Picker { ids: Vec<String> },
+    /// Add to Album.
+    Picker(crate::picker::Picker),
     Export { ids: Vec<String> },
     Publish { album: i64, input: Entity<TextInput>, _sub: Subscription },
     Unpublish { gallery: i64 },
@@ -122,6 +123,7 @@ pub enum Sheet {
     /// Convert LUT Looks to Film: the server's count (None: still counting), the stock, and
     /// whether exposure resets.
     FilmConvert { plan: Option<serde_json::Value>, stock: String, reset_exposure: bool },
+    Tool(crate::tools::Tool),
     /// Undo Film Conversion (the backup it restores).
     FilmRevert { backup: String },
 }
@@ -134,6 +136,8 @@ pub struct Organize {
     /// Goes up with every album change: members fetched before one are stale.
     members_gen: u64,
     pub dups: Option<Vec<Vec<String>>>,
+    /// Albums photos were last added to, newest first.
+    pub recent: Vec<i64>,
     pub undo: Vec<Op>,
     pub redo: Vec<Op>,
     pub toast: Option<Toast>,
@@ -173,9 +177,8 @@ impl Photos {
                 Ok(a) => {
                     t.org.albums = a;
                     t.albums.loaded = true;
-                    if t.in_albums() {
-                        t.load_all_members(cx);
-                    }
+                    // the menus tick the albums a photo is in; the Albums page shows dates
+                    t.load_all_members(cx);
                     if let Scope::Album(id) = t.scope {
                         if t.album(id).is_none() {
                             t.set_scope(Scope::Library, cx);
@@ -603,6 +606,7 @@ impl Photos {
             return;
         }
         let Some(a) = self.album(album).cloned() else { return };
+        self.note_album(album);
         let have: HashSet<&String> = self.org.members.get(&album).map(|m| m.iter().collect()).unwrap_or_default();
         let new: Vec<String> = ids.into_iter().filter(|id| !have.contains(id)).collect();
         if new.is_empty() {
@@ -675,12 +679,51 @@ impl Photos {
         }
     }
 
+    /// Makes an album of `ids`; `go` = and shows it.
+    pub fn create_album(&mut self, name: String, ids: Vec<String>, go: bool, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let n2 = name.clone();
+            let res = cx.background_executor().spawn(async move { api::create_album(&n2) }).await;
+            let _ = this.update(cx, |t, cx| match res {
+                Ok(a) => {
+                    let id = a.id;
+                    t.org.albums.push(a);
+                    t.org.albums.sort_by_key(|a| a.name.to_lowercase());
+                    t.org.members.insert(id, Vec::new());
+                    if !ids.is_empty() {
+                        let n = ids.len();
+                        t.apply_op(Op::AlbumAdd(id, ids), cx);
+                        t.toast(format!("New album “{name}” with {n} {}", if n == 1 { "photo" } else { "photos" }), false, cx);
+                    }
+                    t.note_album(id);
+                    if go {
+                        t.set_scope(Scope::Album(id), cx);
+                    }
+                    cx.notify();
+                }
+                Err(api::ApiError::Status(409, _)) => {
+                    t.notice = Some(format!("There is already an album called “{name}”."));
+                    cx.notify();
+                }
+                Err(e) => {
+                    t.notice = Some(e.to_string());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Enter / the sheet's main button.
     pub fn sheet_confirm(&mut self, cx: &mut Context<Self>) {
+        if self.card_keeps_enter() {
+            return cx.notify();
+        }
         let Some(sheet) = self.org.sheet.take() else { return };
         self.org.focus_next = Some(self.focus.clone());
         match sheet {
             Sheet::Shortcuts => {}
+            Sheet::Tool(t) => self.tool_confirm(t, cx),
             Sheet::PresetName { preset, input, .. } => {
                 let name = input.read(cx).text().trim().to_string();
                 self.finish_preset_name(preset, name, cx);
@@ -704,33 +747,7 @@ impl Photos {
                 if name.is_empty() {
                     return;
                 }
-                cx.spawn(async move |this, cx| {
-                    let n2 = name.clone();
-                    let res = cx.background_executor().spawn(async move { api::create_album(&n2) }).await;
-                    let _ = this.update(cx, |t, cx| match res {
-                        Ok(a) => {
-                            let id = a.id;
-                            t.org.albums.push(a);
-                            t.org.albums.sort_by_key(|a| a.name.to_lowercase());
-                            t.org.members.insert(id, Vec::new());
-                            if !ids.is_empty() {
-                                let n = ids.len();
-                                t.apply_op(Op::AlbumAdd(id, ids), cx);
-                                t.toast(format!("New album “{name}” with {n} {}", if n == 1 { "photo" } else { "photos" }), false, cx);
-                            }
-                            t.set_scope(Scope::Album(id), cx);
-                        }
-                        Err(api::ApiError::Status(409, _)) => {
-                            t.notice = Some(format!("There is already an album called “{name}”."));
-                            cx.notify();
-                        }
-                        Err(e) => {
-                            t.notice = Some(e.to_string());
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
+                self.create_album(name, ids, true, cx);
             }
             Sheet::Export { ids } => self.start_export(ids, cx),
             Sheet::Publish { album, input, .. } => {
@@ -786,7 +803,7 @@ impl Photos {
                 })
                 .detach();
             }
-            Sheet::Picker { .. } => {}
+            Sheet::Picker(p) => self.finish_picker(p, cx),
         }
         cx.notify();
     }
@@ -837,8 +854,7 @@ impl Photos {
                 item_as(if self.scope == Scope::Rejected { "Unreject" } else { "Reject" }, Reject),
                 item_as(if self.scope == Scope::Hidden { "Unhide" } else { "Hide" }, Hide),
                 MenuItem::Separator,
-                item(AddToAlbum).enabled(!self.org.albums.is_empty()),
-                item(NewAlbum),
+                self.add_to_album_menu(&ids),
                 self.add_to_board_menu(),
             ]);
             if in_album {
@@ -890,7 +906,15 @@ impl Photos {
     pub fn album_menu(&mut self, album: i64, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.org.menu_album = Some(album);
         let published = self.album(album).is_some_and(|a| a.published > 0);
-        let mut items = vec![MenuItem::new("Rename Album…", crate::RenameAlbum)];
+        use crate::albums::AlbumDo;
+        let (pinned, chosen) = self.album(album).map_or((false, false), |a| (a.pinned, a.cover_chosen));
+        let mut items = vec![MenuItem::new(if pinned { "Unpin" } else { "Pin to Top" }, AlbumDo::Pin(album, !pinned)), MenuItem::new("Rename Album…", crate::RenameAlbum)];
+        if let Some(photo) = self.skimmed(album) {
+            items.push(MenuItem::new("Use This Photo as Cover", AlbumDo::Cover(album, Some(photo))));
+        }
+        if chosen {
+            items.push(MenuItem::new("Automatic Cover", AlbumDo::Cover(album, None)));
+        }
         items.extend(self.gallery_items(album));
         items.extend([
             MenuItem::Separator,
@@ -965,7 +989,15 @@ impl Photos {
 
     pub fn sheet_el(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let sheet = self.org.sheet.as_ref()?;
+        if let Sheet::Tool(crate::tools::Tool::Card(c)) = sheet {
+            return Some(self.card_page(c, window, cx));
+        }
+        let tool_ok;
         let (title, body, ok, danger): (String, gpui::AnyElement, &str, bool) = match sheet {
+            Sheet::Tool(t) => {
+                tool_ok = t.ok();
+                (t.title(), self.tool_body(t, window, cx), tool_ok.as_str(), false)
+            }
             Sheet::NewAlbum { input, ids, .. } => (
                 "New Album".into(),
                 div()
@@ -1038,32 +1070,10 @@ impl Photos {
                 };
                 (format!("Delete “{name}”?"), div().text_size(px(13.)).text_color(rgb(pal().text_dim)).child(text).into_any_element(), "Delete", true)
             }
-            Sheet::Picker { ids } => {
-                let n = ids.len();
-                let list = div().id("picker").flex().flex_col().max_h(px(320.)).overflow_y_scroll().children(self.org.albums.iter().enumerate().map(|(i, a)| {
-                    let id = a.id;
-                    div()
-                        .id(("pick", i))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .px(px(8.))
-                        .py(px(6.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgba(pal().hover)))
-                        .child(symbol("folder", 15., pal().accent))
-                        .child(div().flex_1().truncate().text_size(px(13.)).child(a.name.clone()))
-                        .when(a.published > 0, |d| d.child(div().text_size(px(11.)).text_color(rgb(pal().text_dim)).child("published")))
-                        .child(div().text_size(px(11.)).text_color(rgb(pal().text_dim)).child(a.count.to_string()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(Sheet::Picker { ids }) = this.org.sheet.take() {
-                                this.org.focus_next = Some(this.focus.clone());
-                                this.add_to_album(id, ids, cx);
-                            }
-                        }))
-                }));
-                (format!("Add {n} {} to an Album", if n == 1 { "Photo" } else { "Photos" }), list.into_any_element(), "", false)
+            Sheet::Picker(p) => {
+                let n = p.ids.len();
+                let (body, ok) = self.picker_body(p, cx);
+                (if n == 1 { "Add to Album".into() } else { format!("Add {n} Photos to Album") }, body, ok, false)
             }
             Sheet::Export { ids } => (
                 format!("Export {} {}", ids.len(), if ids.len() == 1 { "Photo" } else { "Photos" }),
@@ -1121,7 +1131,12 @@ impl Photos {
                 .child(
                     div()
                         .id("sheet")
-                        .w(px(if matches!(sheet, Sheet::Shortcuts) { 720. } else { 380. }))
+                        .w(px(match sheet {
+                            Sheet::Shortcuts => 720.,
+                            Sheet::Tool(t) => t.width(),
+                            Sheet::Picker(_) => 420.,
+                            _ => 380.,
+                        }))
                         .p(px(18.))
                         .flex()
                         .flex_col()
@@ -1132,6 +1147,7 @@ impl Photos {
                         .border_color(rgba(pal().hairline))
                         .shadow_lg()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_key_down(cx.listener(|this, ev, _, cx| this.picker_key(ev, cx)))
                         .child(div().text_size(px(15.)).font_weight(gpui::FontWeight::BOLD).child(title))
                         .child(body)
                         .child(
@@ -1139,7 +1155,7 @@ impl Photos {
                                 .flex()
                                 .justify_end()
                                 .gap(px(8.))
-                                .when(!matches!(sheet, Sheet::Shortcuts), |d| d.child(button("sheet-cancel", None, "Cancel").on_click(cx.listener(|this, _, _, cx| this.close_sheet(cx)))))
+                                .when(!matches!(sheet, Sheet::Shortcuts | Sheet::Tool(crate::tools::Tool::Settings(_))), |d| d.child(button("sheet-cancel", None, "Cancel").on_click(cx.listener(|this, _, _, cx| this.close_sheet(cx)))))
                                 .when(!ok.is_empty(), |d| {
                                     let b = button_prominent("sheet-ok", None, ok.to_string());
                                     let b = if danger { b.bg(rgb(pal().danger)) } else { b };
@@ -1279,7 +1295,7 @@ mod tests {
 }
 
 /// The QR code on a white card (with the 4-module quiet zone scanners want), the link under it.
-fn qr_body(url: &str, width: usize, dark: Vec<bool>) -> gpui::AnyElement {
+pub fn qr_body(url: &str, width: usize, dark: Vec<bool>) -> gpui::AnyElement {
     const SIDE: f32 = 240.;
     let n = width + 8;
     div()

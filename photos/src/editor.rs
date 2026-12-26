@@ -689,11 +689,6 @@ pub struct Ov {
     stamp: Option<String>,
 }
 
-fn stamp_font() -> Option<&'static [u8]> {
-    static FONT: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
-    FONT.get_or_init(|| std::fs::read(p3k_render::overlay::STAMP_FONT).ok()).as_deref()
-}
-
 fn render_job(base: Arc<Image>, work: Option<Arc<Image>>, le: usize, recipe: Recipe, lut: Option<Arc<Lut>>, ov: Ov, film: Option<FilmJob>) -> (Arc<Image>, Option<Arc<LinearImage>>, Rendered) {
     // the base scaled as the server scales it for a preview (same pixels in, same look out)
     let size = p3k_render::resize::thumbnail_size(base.w, base.h, le);
@@ -725,7 +720,8 @@ fn render_job(base: Arc<Image>, work: Option<Arc<Image>>, le: usize, recipe: Rec
     if let Some(b) = &ov.border {
         p3k_render::overlay::film_border(&mut rgb8, out.w, out.h, b);
     }
-    if let (Some(t), Some(f)) = (&ov.stamp, stamp_font()) {
+    if let Some(t) = &ov.stamp {
+        let f = p3k_render::overlay::STAMP_FONT;
         p3k_render::overlay::date_stamp(&mut rgb8, out.w, out.h, t, f);
     }
     let hist = hist_of(&rgb8);

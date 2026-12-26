@@ -111,6 +111,9 @@ impl Item {
             _ => 1.0,
         }
     }
+    pub fn is_raw(&self) -> bool {
+        self.kind == "raw"
+    }
     pub fn is_video(&self) -> bool {
         self.kind == "video"
     }
@@ -334,6 +337,8 @@ pub struct Library {
     pub items: Vec<Item>,
     /// The change-log seq this copy is current to.
     pub head: i64,
+    /// The engine's mark of the library this is a copy of.
+    pub id: i64,
     #[serde(skip)]
     index: HashMap<String, usize>,
 }
@@ -350,7 +355,7 @@ pub struct Followup {
 impl Library {
     pub fn new(mut items: Vec<Item>, head: i64) -> Library {
         sort(&mut items);
-        let mut l = Library { items, head, index: HashMap::new() };
+        let mut l = Library { items, head, id: 0, index: HashMap::new() };
         l.reindex();
         l
     }
@@ -563,19 +568,24 @@ impl Library {
     }
 
     pub fn load_cache(server: &str) -> Option<Library> {
-        let s = std::fs::read(Self::cache_path()?).ok()?;
+        let path = Self::cache_path()?;
+        // The engine keeps its change log for 90 days: an older copy can't catch up.
+        if path.metadata().ok()?.modified().ok()?.elapsed().is_ok_and(|a| a.as_secs() > 80 * 86400) {
+            return None;
+        }
+        let s = std::fs::read(path).ok()?;
         let c: CacheFile = serde_json::from_slice(&s).ok()?;
-        (c.version == CACHE_VERSION && c.server == server).then(|| Library::new(c.items, c.head))
+        (c.version == CACHE_VERSION && c.server == server).then(|| Library { id: c.id, ..Library::new(c.items, c.head) })
     }
 
     /// Writes the copy (call off the UI thread: ~5 MB for 13 000 photos).
-    pub fn save_cache(items: Vec<Item>, head: i64, server: &str) -> std::io::Result<()> {
+    pub fn save_cache(items: Vec<Item>, head: i64, id: i64, server: &str) -> std::io::Result<()> {
         let Some(path) = Self::cache_path() else { return Ok(()) };
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
         let tmp = path.with_extension("part");
-        let c = CacheFile { version: CACHE_VERSION, server: server.to_string(), head, items };
+        let c = CacheFile { version: CACHE_VERSION, server: server.to_string(), id, head, items };
         std::fs::write(&tmp, serde_json::to_vec(&c).map_err(std::io::Error::other)?)?;
         std::fs::rename(tmp, path)
     }
@@ -588,6 +598,8 @@ struct CacheFile {
     version: u32,
     /// Which server the copy came from (a scratch server must not overwrite the real one).
     server: String,
+    #[serde(default)]
+    id: i64,
     head: i64,
     items: Vec<Item>,
 }

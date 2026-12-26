@@ -198,7 +198,7 @@ impl Photos {
             .child(measure)
             .when(!viewing, |d| d.child(self.sweep_handlers(cx)))
             .children(self.selection_bar(cx))
-            .when(!viewing, |d| d.child(zoomer).child(lumen_ui::scroll::smooth(self.scroll.clone(), "photos-grid")))
+            .when(!viewing && self.org.sheet.is_none(), |d| d.child(zoomer).child(lumen_ui::scroll::smooth(self.scroll.clone(), "photos-grid")))
             .into_any_element()
     }
 
@@ -457,6 +457,39 @@ pub(crate) fn empty_state(icon: &str, title: &str, hint: &str) -> AnyElement {
 }
 
 impl Photos {
+    /// First run: the folder with the photos.
+    fn welcome_el(&self, folder: &std::path::Path, error: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+        let shown = match dirs::home_dir().and_then(|h| folder.strip_prefix(h).ok().map(|p| p.display().to_string())) {
+            Some(p) if p.is_empty() => "Home".to_string(),
+            Some(p) => p,
+            None => folder.display().to_string(),
+        };
+        let line = |t: &str| div().max_w(px(400.)).text_center().text_size(px(13.)).text_color(rgb(pal().text_dim)).child(t.to_string());
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .child(symbol("emblem-photos", 52., pal().text_dim))
+            .child(div().mt(px(6.)).text_size(px(22.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Welcome to Photoshopper3000"))
+            .child(line("Where are your photos? The folder and everything in it is shown here. Your files stay where they are, and edits never change them."))
+            .child(
+                div()
+                    .mt(px(14.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(symbol("folder", 16., pal().text_dim))
+                    .child(div().max_w(px(280.)).truncate().text_size(px(14.)).child(shown))
+                    .child(lumen_ui::controls::button("welcome-folder", None, "Change…").on_click(cx.listener(|t, _, _, cx| t.pick_library(cx)))),
+            )
+            .child(div().mt(px(14.)).child(lumen_ui::controls::button_prominent("welcome-go", None, "Use This Folder").on_click(cx.listener(|t, _, _, cx| t.accept_library(cx)))))
+            .when_some(error, |d, e| d.child(div().mt(px(6.)).child(line(e))))
+            .into_any_element()
+    }
+
     /// What an empty view says: still loading, nothing found (with what to try), or empty.
     fn empty_view(&self) -> AnyElement {
         let loading = match self.scope {
@@ -560,6 +593,7 @@ impl Render for Photos {
                 let _s = crate::perf::span("board");
                 self.board_el(window, cx)
             }
+            (Status::Welcome(folder, error), _) => self.welcome_el(folder, error.as_deref(), cx),
             (Status::Starting, true) => empty_state("emblem-photos", "Starting the library…", ""),
             (Status::Loading(n), true) => empty_state("emblem-photos", "Loading the library…", &group_photos(*n)),
             (Status::Offline(e), true) => empty_state("network-offline", "Photos can't reach the library", e),
@@ -587,6 +621,8 @@ impl Render for Photos {
         };
         let sheet = {
             let _s = crate::perf::span("sheets");
+            self.picker_covers(window.scale_factor(), cx);
+            self.card_pictures(window, cx);
             self.sheet_el(window, cx)
         };
         if let Some(f) = self.org.focus_next.take() {
@@ -603,7 +639,7 @@ impl Render for Photos {
             window.request_animation_frame();
         }
         crate::perf::end_frame();
-        chrome::window_root()
+        chrome::window_root(window)
             .drag_over::<gpui::ExternalPaths>(|s, _, _, _| s.bg(rgba(pal().accent_drop)))
             .on_drop(cx.listener(|this, p: &gpui::ExternalPaths, _, cx| this.on_files_dropped(p, cx)))
             .key_context(if self.org.sheet.is_some() || self.typing(window, cx) {
@@ -617,6 +653,7 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_open_board))
             .on_action(cx.listener(Self::on_board_row))
             .on_action(cx.listener(Self::on_add_to_board))
+            .on_action(cx.listener(Self::on_put_in_album))
             .on_action(cx.listener(Self::on_toggle_board))
             .on_action(cx.listener(Self::on_new_board))
             .on_action(cx.listener(Self::on_show_albums))
@@ -683,6 +720,16 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_cull))
             .on_action(cx.listener(Self::on_toggle_strip))
             .on_action(cx.listener(Self::on_toggle_unrated))
+            .on_action(cx.listener(|t: &mut Photos, _: &crate::OpenSettings, _, cx| t.open_settings(cx)))
+            .on_action(cx.listener(|t: &mut Photos, _: &crate::ImportCard, _, cx| t.open_first_card(cx)))
+            .on_action(cx.listener(|t: &mut Photos, a: &crate::bring_in::OpenCard, _, cx| t.open_card(a.0.clone(), a.1.clone(), cx)))
+            .on_action(cx.listener(|t: &mut Photos, a: &crate::bring_in::MountCard, _, cx| t.mount_card(a.0.clone(), a.1.clone(), cx)))
+            .on_action(cx.listener(|t: &mut Photos, a: &crate::bring_in::PickImport, _, cx| t.pick_import(a.0, cx)))
+            .on_action(cx.listener(Self::on_card_do))
+            .on_action(cx.listener(Self::on_album_do))
+            .on_action(cx.listener(|t: &mut Photos, _: &crate::DenoisePhotos, _, cx| t.open_denoise(cx)))
+            .on_action(cx.listener(|t: &mut Photos, _: &crate::MakeSlideshow, _, cx| t.open_slideshow(cx)))
+            .on_action(cx.listener(|t: &mut Photos, _: &crate::GalleryOptions, _, cx| t.open_gallery_options(cx)))
             .on_action(cx.listener(Self::on_export_photos))
             .on_action(cx.listener(Self::on_copy_photos))
             .on_action(cx.listener(Self::on_set_wallpaper))
@@ -733,7 +780,6 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_preset_apply_linked))
             .on_action(cx.listener(Self::on_preset_rename))
             .on_action(cx.listener(Self::on_preset_delete))
-            .on_action(cx.listener(Self::on_edit_in_web))
             .on_action(cx.listener(Self::on_toggle_ratings))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_show_shortcuts))

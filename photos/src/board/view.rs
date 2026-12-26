@@ -109,7 +109,6 @@ pub enum Cmd {
     SetAlbumOrder,
     UseDateOrder,
     FramesToAlbums,
-    NewAlbumFromSelection,
     RemoveUnplacedFromAlbum,
     Background(u8),
     Color(u8),
@@ -971,7 +970,6 @@ impl Photos {
                 self.board_order_mode(a, "date", cx);
             }
             Cmd::FramesToAlbums => self.board_frames_to_albums(cx),
-            Cmd::NewAlbumFromSelection => self.start_new_album(cx),
             Cmd::RemoveUnplacedFromAlbum => {
                 let Some(a) = self.boards.open.as_ref().and_then(|v| v.album) else { return };
                 let ids = self.board_unplaced();
@@ -2074,8 +2072,7 @@ impl Photos {
             Some(Kind::Photo) => {
                 items.push(actk("Open", "Enter", Cmd::OpenPhoto));
                 items.push(MenuItem::Separator);
-                items.push(crate::commands::item(crate::AddToAlbum));
-                items.push(actk("New Album from Selection…", "Ctrl+N", Cmd::NewAlbumFromSelection));
+                items.push(self.add_to_album_menu(&self.selected_ids()));
                 if n_sel >= 2 {
                     items.push(crate::commands::item(crate::ComparePhotos));
                 }

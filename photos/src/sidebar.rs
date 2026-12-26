@@ -205,6 +205,19 @@ impl Photos {
             }
         }
 
+        if !self.sd_cards.is_empty() {
+            body = body.child(self.section("Cards", false, None, cx));
+            for (i, (hash, label, new)) in self.sd_cards.clone().into_iter().enumerate() {
+                let icon = symbol("drive-removable-media", 16., pal().text_dim);
+                body = body.child(
+                    chrome::sidebar_item_with(("card", i), icon, label.clone(), false)
+                        .child(count_label(new.filter(|n| *n > 0).map(|n| n as usize)))
+                        .tooltip(lumen_ui::controls::tip("Import from this card"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_card(hash.clone(), label.clone(), cx))),
+                );
+            }
+        }
+
         body = body.child(self.section("Utilities", true, None, cx));
         if !self.folded("Utilities") {
             for s in [Scope::Rejected, Scope::Hidden, Scope::Deleted] {

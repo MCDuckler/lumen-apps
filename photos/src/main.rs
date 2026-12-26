@@ -10,10 +10,13 @@ mod batch_film;
 mod compare;
 mod stock_compare;
 mod perf;
+mod picker;
 mod frames;
 mod select;
 mod api;
+mod card;
 mod commands;
+mod bring_in;
 mod browse;
 mod stacks;
 mod crop;
@@ -30,6 +33,7 @@ mod toolbar;
 mod find;
 mod search;
 mod thumbs;
+mod tools;
 mod view;
 mod viewer;
 
@@ -47,10 +51,10 @@ actions!(
         Rate3, Rate4, Rate5, Trash, Restore, Open, Close, Quit, ToggleZoom, ToggleInfo, EditPhoto, NewAlbum,
         AddToAlbum, RemoveFromAlbum, RenameAlbum, DeleteAlbum, Undo, Redo, ShowInFiles, TrashForce, SheetConfirm,
         SheetCancel, RotateLeft, RotateRight, CopyAdjustments, PasteAdjustments, Cull, ToggleStrip, ToggleUnrated,
-        ExportPhotos, CopyPhotos, SetWallpaper, OpenDefault, PublishAlbum, CopyGalleryLink, AirDropGalleryLink, OpenGallery, SyncGallery,
+        ExportPhotos, CopyPhotos, SetWallpaper, OpenDefault, PublishAlbum, CopyGalleryLink, AirDropGalleryLink, OpenGallery, SyncGallery, GalleryOptions,
         GalleryQr, Unpublish, Search, Keywords, ToggleRatings, ToggleSidebar, ShowShortcuts, GoBack, GoForward,
-        ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, SplitEdit, EditInWeb, CropMode, LooksMode, ConvertLutsToFilm, UndoFilmConversion, AdjustDates, ToggleStacks, CycleFrame, ShowActivity, ComparePhotos, ShowSimilar, KeepOnlyInBurst,
-        PresetApply, PresetUpdate, PresetApplyLinked, PresetRename, PresetDelete, ToggleBoard, NewBoard, ShowAlbums, AlbumsByName, AlbumsByRecent, AlbumsBySize
+        ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, SplitEdit, CropMode, LooksMode, ConvertLutsToFilm, UndoFilmConversion, AdjustDates, ToggleStacks, CycleFrame, ShowActivity, ComparePhotos, ShowSimilar, KeepOnlyInBurst,
+        OpenSettings, ImportCard, DenoisePhotos, MakeSlideshow, PresetApply, PresetUpdate, PresetApplyLinked, PresetRename, PresetDelete, ToggleBoard, NewBoard, ShowAlbums, AlbumsByName, AlbumsByRecent, AlbumsBySize
     ]
 );
 
@@ -70,6 +74,8 @@ pub enum Level {
 #[derive(Debug, Clone)]
 pub enum Status {
     Starting,
+    /// First run: which folder holds the photos? With what went wrong last time.
+    Welcome(std::path::PathBuf, Option<String>),
     Loading(usize),
     Ready,
     Offline(String),
@@ -126,6 +132,13 @@ pub struct Photos {
     pending_anchor: Option<(usize, f32, f32, f32)>,
     /// When the level last changed (fade-in).
     pub level_t0: Instant,
+    /// Memory cards that are in: (id, name, new photos once counted).
+    pub sd_cards: Vec<(String, String, Option<u64>)>,
+    /// The import page's pictures, and how it was left: files of a pair, tile width.
+    pub card_pics: card::CardPics,
+    pub import_as: (card::Format, f32),
+    /// Folders being read: (files done, of how many).
+    pub scanning: Option<(u64, u64)>,
     pub notice: Option<String>,
     /// What the Retry button next to that notice runs (only while it shows that text).
     pub notice_retry: Option<(String, Retry)>,
@@ -227,6 +240,10 @@ impl Photos {
             anim_t0: None,
             pending_anchor: None,
             level_t0: Instant::now() - Duration::from_secs(1),
+            sd_cards: Vec::new(),
+            card_pics: Default::default(),
+            import_as: (saved.import_format, saved.import_tile),
+            scanning: None,
             notice: None,
             notice_retry: None,
             confirm_trash: None,
@@ -274,6 +291,7 @@ impl Photos {
             boards: Default::default(),
             albums: albums::Overview { sort: saved.albums_sort, card: saved.albums_card, ..Default::default() },
         };
+        p.org.recent = saved.recent_albums.clone();
         // Messages from the workers and the event stream, applied on the UI thread.
         cx.spawn(async move |this, cx| {
             use futures::StreamExt;
@@ -296,7 +314,7 @@ impl Photos {
     /// Starts the server if needed, brings the library up to date, then follows the events.
     fn connect(&mut self, cx: &mut Context<Self>) {
         let have = !self.lib.items.is_empty();
-        let head = self.lib.head;
+        let (head, copy_of) = (self.lib.head, self.lib.id);
         let tx = self.tx.clone();
         cx.spawn(async move |this, cx| {
             let ex = cx.background_executor().clone();
@@ -321,14 +339,22 @@ impl Photos {
             }
             if !up {
                 let _ = this.update(cx, |t, cx| {
-                    t.status = Status::Offline("Photoshopper's server isn't running".into());
+                    t.status = Status::Offline("Its engine didn't start. Quit and open Photoshopper3000 again; engine.log in ~/.local/state/photoshopper3000 says why.".into());
+                    cx.notify();
+                });
+                return;
+            }
+            if let Some(folder) = ex.spawn(async { api::first_run() }).await {
+                let _ = this.update(cx, |t, cx| {
+                    t.status = Status::Welcome(folder, None);
                     cx.notify();
                 });
                 return;
             }
             // Catch up from the change log when the cached copy is close; else fetch all.
             let mut caught_up = false;
-            if have {
+            let id = ex.spawn(async { api::library_id() }).await;
+            if have && id == copy_of {
                 if let Ok(rows) = ex.spawn(async move { api::changes_since(head) }).await {
                     if rows.len() < 20_000 {
                         let _ = this.update(cx, |t, cx| {
@@ -364,6 +390,7 @@ impl Photos {
                     Ok((items, head)) => {
                         let _ = this.update(cx, |t, cx| {
                             t.lib = Library::new(items, head);
+                            t.lib.id = id;
                             t.status = Status::Ready;
                             t.view_dirty = true;
                             t.cache_dirty = true;
@@ -384,10 +411,53 @@ impl Photos {
                 t.load_boards(cx);
                 t.load_galleries(cx);
                 t.load_keywords(cx);
+                t.load_cards(cx);
                 t.lib.head
             })
             .unwrap_or(0);
             api::listen(since, move |ev| tx.unbounded_send(Msg::Event(ev)).is_ok());
+        })
+        .detach();
+    }
+
+    /// The welcome screen's folder picker.
+    fn pick_library(&mut self, cx: &mut Context<Self>) {
+        let ask = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Choose".into()) });
+        cx.spawn(async move |this, cx| {
+            let r = ask.await;
+            let _ = this.update(cx, |t, cx| {
+                let Status::Welcome(folder, error) = &mut t.status else { return };
+                match r {
+                    Ok(Ok(Some(p))) => {
+                        if let Some(p) = p.into_iter().next() {
+                            (*folder, *error) = (p, None);
+                        }
+                    }
+                    Ok(Err(e)) => *error = Some(format!("The folder picker didn't open: {e}")),
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn accept_library(&mut self, cx: &mut Context<Self>) {
+        let Status::Welcome(folder, _) = &self.status else { return };
+        let folder = folder.clone();
+        cx.spawn(async move |this, cx| {
+            let f = folder.clone();
+            let r = cx.background_executor().spawn(async move { api::choose_library(&f) }).await;
+            let _ = this.update(cx, |t, cx| {
+                match r {
+                    Ok(()) => {
+                        t.status = Status::Starting;
+                        t.connect(cx);
+                    }
+                    Err(e) => t.status = Status::Welcome(folder, Some(e.to_string())),
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -403,13 +473,13 @@ impl Photos {
                 }
                 if t.cache_dirty && matches!(t.status, Status::Ready) {
                     t.cache_dirty = false;
-                    return Some((t.lib.items.clone(), t.lib.head));
+                    return Some((t.lib.items.clone(), t.lib.head, t.lib.id));
                 }
                 None
             });
             match job {
-                Ok(Some((items, head))) => {
-                    cx.background_executor().spawn(async move { Library::save_cache(items, head, api::base()) }).await.ok();
+                Ok(Some((items, head, id))) => {
+                    cx.background_executor().spawn(async move { Library::save_cache(items, head, id, api::base()) }).await.ok();
                 }
                 Ok(None) => {}
                 Err(_) => break,
@@ -432,6 +502,9 @@ impl Photos {
             stacks: self.stack_bursts,
             albums_sort: self.albums.sort,
             albums_card: self.albums.card,
+            recent_albums: self.org.recent.clone(),
+            import_format: self.import_as.0,
+            import_tile: self.import_as.1,
         }
     }
 
@@ -481,7 +554,14 @@ impl Photos {
                         self.connect(cx);
                     }
                 }
-                Msg::Event(api::Event::Scan) => {}
+                Msg::Event(api::Event::Scan) => {
+                    redraw |= self.scanning.take().is_some();
+                }
+                Msg::Event(api::Event::Scanning(done, of)) => {
+                    self.scanning = Some((done, of));
+                    redraw = true;
+                }
+                Msg::Event(api::Event::Cards) => self.load_cards(cx),
                 Msg::Event(api::Event::Disconnected) => {
                     if !matches!(self.status, Status::Offline(_)) {
                         self.status = Status::Offline("Lost the connection to the library; reconnecting…".into());
@@ -1427,16 +1507,6 @@ impl Photos {
             self.toggle_compare(cx)
         }
     }
-    fn on_edit_in_web(&mut self, _: &EditInWeb, _: &mut Window, cx: &mut Context<Self>) {
-        let id = match &self.viewer {
-            Some(v) => Some(v.id.clone()),
-            None => self.selected_ids().into_iter().next(),
-        };
-        if let Some(id) = id.filter(|id| self.lib.get(id).is_some_and(|i| !i.is_video())) {
-            self.end_edit(cx);
-            viewer::open_editor(&id);
-        }
-    }
     fn on_years(&mut self, _: &LevelYears, _: &mut Window, cx: &mut Context<Self>) {
         self.set_level(Level::Years, cx)
     }
@@ -1482,11 +1552,7 @@ impl Photos {
         self.start_new_album(cx)
     }
     fn on_add_to_album(&mut self, _: &AddToAlbum, _: &mut Window, cx: &mut Context<Self>) {
-        let ids = self.selected_ids();
-        if !ids.is_empty() && !self.org.albums.is_empty() {
-            self.org.sheet = Some(organize::Sheet::Picker { ids });
-            cx.notify();
-        }
+        self.open_picker(cx)
     }
     fn on_remove_from_album(&mut self, _: &RemoveFromAlbum, _: &mut Window, cx: &mut Context<Self>) {
         if let Scope::Album(a) = self.scope {
@@ -1560,8 +1626,7 @@ impl Photos {
     fn on_show_in_files(&mut self, _: &ShowInFiles, _: &mut Window, _: &mut Context<Self>) {
         let id = self.viewer.as_ref().map(|v| v.id.clone()).or_else(|| self.selected_ids().into_iter().next());
         if let Some(dir) = id.and_then(|id| self.lib.get(&id)?.path.clone()).and_then(|p| std::path::Path::new(&p).parent().map(|d| d.to_path_buf())) {
-            let bin = dirs::home_dir().map(|h| h.join(".local/bin/lumen-files")).filter(|p| p.exists());
-            let _ = std::process::Command::new(bin.as_deref().unwrap_or("lumen-files".as_ref())).arg(dir).spawn();
+            share::reveal(&dir);
         }
     }
     /// Enter while a sheet is open or one of our fields has the keyboard.
@@ -1574,7 +1639,7 @@ impl Photos {
     /// Escape while a sheet is open or one of our fields has the keyboard.
     fn on_sheet_cancel(&mut self, _: &SheetCancel, window: &mut Window, cx: &mut Context<Self>) {
         if self.org.sheet.is_some() {
-            return self.close_sheet(cx);
+            return self.card_back(cx);
         }
         self.leave_field(window, cx)
     }
@@ -1733,6 +1798,7 @@ fn main() {
         commands::bind_keys(cx);
         board::view::bind_keys(cx);
         lumen_ui::app::init(cx);
+        lumen_ui::input::bind_keys(cx);
         lumen_ui::menu::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         let options = lumen_ui::app::window_options("dev.lumen.Photos", w, h, cx);

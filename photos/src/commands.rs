@@ -29,11 +29,14 @@ pub static COMMANDS: &[Cmd] = &[
     cmd!(NewAlbum, "New Album with Selection…", "File", ["ctrl-n"]),
     cmd!(NewBoard, "New Board", "File", ["ctrl-alt-n"]),
     cmd!(ExportPhotos, "Export…", "File", ["ctrl-shift-e"]),
+    cmd!(ImportCard, "Import from Card…", "File", ["ctrl-alt-i"]),
+    cmd!(MakeSlideshow, "Slideshow…", "File", []),
+    cmd!(OpenSettings, "Settings…", "File", ["ctrl-,"]),
     cmd!(ShowInFiles, "Show in Files", "File", []),
     cmd!(OpenDefault, "Open in Default App", "File", []),
     cmd!(SetWallpaper, "Set as Wallpaper", "File", []),
     cmd!(Close, "Close Window", "File", ["ctrl-w"]),
-    cmd!(Quit, "Quit Photos", "File", ["ctrl-q"]),
+    cmd!(Quit, "Quit Photoshopper3000", "File", ["ctrl-q"]),
     // Edit
     cmd!(Undo, "Undo", "Edit", ["ctrl-z"]),
     cmd!(Redo, "Redo", "Edit", ["ctrl-shift-z", "ctrl-y"]),
@@ -62,6 +65,7 @@ pub static COMMANDS: &[Cmd] = &[
     cmd!(Open, "Open", "Photo", ["enter", "space"]),
     cmd!(ToggleInfo, "Get Info", "Photo", ["i", "ctrl-i"]),
     cmd!(EditPhoto, "Edit", "Photo", ["e"]),
+    cmd!(DenoisePhotos, "Denoise…", "Photo", ["ctrl-shift-n"]),
     cmd!(AdjustDates, "Adjust Date & Time…", "Photo", ["ctrl-shift-d"]),
     cmd!(CropMode, "Crop & Straighten", "Photo", ["c"]),
     cmd!(LooksMode, "Looks & Film", "Photo", ["l"]),
@@ -69,7 +73,6 @@ pub static COMMANDS: &[Cmd] = &[
     cmd!(UndoFilmConversion, "Undo Film Conversion…", "Photo", []),
     cmd!(CompareEdit, "Show Original While Editing", "Photo", ["m", "\\"]),
     cmd!(SplitEdit, "Before/After Split", "Photo", ["shift-m"]),
-    cmd!(EditInWeb, "Edit in Photoshopper Web", "Photo", []),
     cmd!(Favorite, "Favourite", "Photo", ["."]),
     cmd!(Rate1, "Rate ★", "Photo", ["1"]),
     cmd!(Rate2, "Rate ★★", "Photo", ["2"]),
@@ -114,6 +117,7 @@ pub static COMMANDS: &[Cmd] = &[
     cmd!(AirDropGalleryLink, "AirDrop Gallery Link…", "Album", []),
     cmd!(OpenGallery, "Open Gallery", "Album", []),
     cmd!(SyncGallery, "Sync Gallery Now", "Album", []),
+    cmd!(GalleryOptions, "Gallery Options…", "Album", []),
     cmd!(GalleryQr, "Show QR Code…", "Album", []),
     cmd!(Unpublish, "Take Gallery Offline…", "Album", []),
     // Go
@@ -141,7 +145,7 @@ pub fn bind_keys(cx: &mut App) {
     for c in COMMANDS {
         for k in c.keys {
             // Quit works everywhere, even with a sheet open.
-            let context = if c.title == "Quit Photos" { None } else { ctx.clone() };
+            let context = if c.title == "Quit Photoshopper3000" { None } else { ctx.clone() };
             if let Ok(b) = KeyBinding::load(k, (c.make)(), context, false, None, cx) {
                 out.push(b);
             }

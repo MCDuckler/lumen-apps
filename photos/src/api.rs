@@ -1,8 +1,8 @@
 //! Talking to Photoshopper3000 (the library engine) over loopback HTTP.
 //!
 //! Every call blocks: run them on the background executor or a thread, never on the UI
-//! thread. P3K_URL picks another server (tests run a scratch one), default
-//! http://127.0.0.1:8765.
+//! thread. P3K_URL picks another server (tests run a scratch one), P3K_PORT another port of this
+//! computer; default http://127.0.0.1:8765.
 
 use crate::library::Item;
 use serde::Deserialize;
@@ -13,7 +13,7 @@ use std::time::Duration;
 
 pub fn base() -> &'static str {
     static B: OnceLock<String> = OnceLock::new();
-    B.get_or_init(|| std::env::var("P3K_URL").unwrap_or_else(|_| "http://127.0.0.1:8765".into()).trim_end_matches('/').to_string())
+    B.get_or_init(|| std::env::var("P3K_URL").unwrap_or_else(|_| format!("http://127.0.0.1:{}", std::env::var("P3K_PORT").as_deref().unwrap_or("8765"))).trim_end_matches('/').to_string())
 }
 
 /// This app's id in the change log (`origin`): its own writes come back marked.
@@ -81,6 +81,35 @@ fn post_json(path: &str, body: &Value) -> Result<Value> {
     check(r)?.body_mut().read_json().map_err(|e| ApiError::Bad(e.to_string()))
 }
 
+/// For the sheets that work with the engine's answers as they are.
+pub fn get(path: &str) -> Result<Value> {
+    get_json(path)
+}
+
+/// A GET that may take minutes: a full card is read file by file.
+pub fn get_slow(path: &str) -> Result<Value> {
+    let r = agent().get(format!("{}{path}", base())).config().timeout_global(Some(Duration::from_secs(660))).build().header("X-Client-Id", client_id()).call().map_err(|e| ApiError::Offline(e.to_string()))?;
+    check(r)?.body_mut().with_config().limit(256 << 20).read_json().map_err(|e| ApiError::Bad(e.to_string()))
+}
+
+/// POST, PUT or DELETE. Longer than usual: previews of the denoiser may download it first.
+pub fn ask(method: &str, path: &str, body: &Value) -> Result<Value> {
+    let url = format!("{}{path}", base());
+    let long = Some(Duration::from_secs(660));
+    let r = match method {
+        "DELETE" => agent().delete(url).header("X-Client-Id", client_id()).call(),
+        "PATCH" => agent().patch(url).config().timeout_global(long).build().header("X-Client-Id", client_id()).send_json(body),
+        "PUT" => agent().put(url).config().timeout_global(long).build().header("X-Client-Id", client_id()).send_json(body),
+        _ => agent().post(url).config().timeout_global(long).build().header("X-Client-Id", client_id()).send_json(body),
+    };
+    check(r.map_err(|e| ApiError::Offline(e.to_string()))?)?.body_mut().read_json().map_err(|e| ApiError::Bad(e.to_string()))
+}
+
+pub fn picture(path: &str) -> Result<Vec<u8>> {
+    let r = agent().get(format!("{}{path}", base())).header("X-Client-Id", client_id()).call().map_err(|e| ApiError::Offline(e.to_string()))?;
+    check(r)?.body_mut().read_to_vec().map_err(|e| ApiError::Bad(e.to_string()))
+}
+
 pub fn healthy() -> bool {
     agent()
         .get(format!("{}/api/health", base()))
@@ -91,21 +120,88 @@ pub fn healthy() -> bool {
         .is_ok_and(|r| r.status().is_success())
 }
 
-/// Starts the server through Photoshopper's launcher (`photoshopper --server`: memory-capped,
-/// waits until it answers) when it isn't running. Not for P3K_URL servers.
-pub fn ensure_server() -> bool {
-    if healthy() {
-        return true;
-    }
-    if std::env::var_os("P3K_URL").is_some() {
+/// Which library the engine holds (0: it doesn't say).
+pub fn library_id() -> i64 {
+    get_json("/api/health").ok().and_then(|v| v["library"].as_i64()).unwrap_or(0)
+}
+
+/// An engine from before an update still runs: it is asked to leave. True once it has.
+fn outdated() -> bool {
+    let number = |v: &str| v.split('.').map(|n| n.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
+    let Ok(v) = get_json("/api/health") else { return false };
+    let old = v["engine"] == "photoshopper3000" && v["version"].as_str().is_some_and(|v| number(v) < number(env!("CARGO_PKG_VERSION")));
+    if !old || send_json("POST", "/api/quit", &json!({})).is_err() {
         return false;
     }
-    let launcher = dirs::home_dir().map(|h| h.join(".local/bin/photoshopper")).filter(|p| p.exists());
-    let ok = std::process::Command::new(launcher.as_deref().unwrap_or("photoshopper".as_ref()))
-        .arg("--server")
-        .status()
-        .is_ok_and(|s| s.success());
-    ok || healthy()
+    // Run by the system, the new one is back in a few seconds and there is none to start.
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    let mut left = false;
+    while std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(200));
+        match healthy() {
+            false => left = true,
+            true if left => return false,
+            true => {}
+        }
+    }
+    left
+}
+
+/// Starts the engine that came with the app when none runs yet, and waits until it answers.
+/// It outlives the window: galleries and phones keep working. Not for P3K_URL servers.
+pub fn ensure_server() -> bool {
+    let own = std::env::var_os("P3K_URL").is_none();
+    if healthy() && !(own && outdated()) {
+        return true;
+    }
+    if !own {
+        return false;
+    }
+    let engine = std::env::current_exe().ok().map(|p| p.with_file_name("photoshopper-engine")).filter(|p| p.is_file());
+    let Some(engine) = engine else {
+        // An installation from before the engine was part of the app.
+        let launcher = dirs::home_dir().map(|h| h.join(".local/bin/photoshopper")).filter(|p| p.exists());
+        return launcher.is_some_and(|l| std::process::Command::new(l).arg("--server").status().is_ok_and(|s| s.success())) || healthy();
+    };
+    let log = dirs::state_dir().or_else(dirs::cache_dir).map(|d| d.join("photoshopper3000")).and_then(|d| {
+        std::fs::create_dir_all(&d).ok()?;
+        std::fs::File::create(d.join("engine.log")).ok()
+    });
+    use std::os::unix::process::CommandExt;
+    let out = |f: &Option<std::fs::File>| f.as_ref().and_then(|f| f.try_clone().ok()).map_or_else(std::process::Stdio::null, Into::into);
+    // An AppImage's files are gone when its window closes; the engine gets a mount of its own.
+    let mut cmd = match std::env::var_os("APPIMAGE").filter(|_| std::env::var_os("APPDIR").is_some_and(|d| engine.starts_with(d))) {
+        Some(image) => {
+            let mut c = std::process::Command::new(image);
+            c.arg("--engine");
+            c
+        }
+        None => std::process::Command::new(&engine),
+    };
+    let child = cmd.env("P3K_FROM_APP", "1").stdin(std::process::Stdio::null()).stdout(out(&log)).stderr(out(&log)).process_group(0).spawn();
+    let Ok(mut child) = child else { return false };
+    for _ in 0..150 {
+        if healthy() {
+            return true;
+        }
+        // It gave up (the port is taken by something else, no access to its folders …).
+        if child.try_wait().is_ok_and(|s| s.is_some()) {
+            return healthy();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
+/// The folder to offer on the first run; None once one was chosen (or the server has no such step).
+pub fn first_run() -> Option<std::path::PathBuf> {
+    let v = get_json("/api/setup").ok()?;
+    (v["needs_setup"] == true).then(|| v["suggested"].as_str().unwrap_or("/").into())
+}
+
+/// Makes `folder` the library; the engine starts reading it.
+pub fn choose_library(folder: &std::path::Path) -> Result<()> {
+    post_json("/api/setup", &json!({"photos_root": folder})).map(drop)
 }
 
 #[derive(Deserialize)]
@@ -221,6 +317,12 @@ pub struct Album {
     /// The album's key photo (best rated, newest).
     #[serde(default)]
     pub cover_id: Option<String>,
+    /// The key photo was chosen by hand.
+    #[serde(default)]
+    pub cover_chosen: bool,
+    /// Kept at the top of the Albums page.
+    #[serde(default)]
+    pub pinned: bool,
     /// "date" or "manual" (a hand-made order, e.g. from its board).
     #[serde(default)]
     pub order_mode: Option<String>,
@@ -252,6 +354,15 @@ pub fn create_album(name: &str) -> Result<Album> {
 
 pub fn rename_album(id: i64, name: &str) -> Result<()> {
     send_json("PATCH", &format!("/api/albums/{id}"), &json!({"name": name})).map(|_| ())
+}
+
+pub fn pin_album(id: i64, on: bool) -> Result<()> {
+    send_json("PATCH", &format!("/api/albums/{id}"), &json!({"pinned": on})).map(|_| ())
+}
+
+/// None: the best rated photo again.
+pub fn set_album_cover(id: i64, photo: Option<&str>) -> Result<()> {
+    send_json("PATCH", &format!("/api/albums/{id}"), &json!({"cover_id": photo})).map(|_| ())
 }
 
 /// Deletes the album (and takes its galleries offline, server-side). Returns their slugs.
@@ -403,7 +514,7 @@ pub fn save_preview(id: &str, long_edge: u32, to: &std::path::Path) -> Result<()
     download(&format!("/api/photos/{id}/edited_preview?long_edge={long_edge}"), to)
 }
 
-fn download(path: &str, to: &std::path::Path) -> Result<()> {
+pub fn download(path: &str, to: &std::path::Path) -> Result<()> {
     let r = agent()
         .get(format!("{}{path}", base()))
         .header("X-Client-Id", client_id())
@@ -416,7 +527,7 @@ fn download(path: &str, to: &std::path::Path) -> Result<()> {
     std::fs::rename(&tmp, to).map_err(|e| ApiError::Bad(e.to_string()))
 }
 
-fn urlencode(s: &str) -> String {
+pub fn urlencode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
@@ -519,6 +630,10 @@ pub struct Gallery {
     pub live: i64,
     pub total: i64,
     pub last_sync: Option<f64>,
+    /// Visitors may download the full-size pictures.
+    pub full: bool,
+    /// Changes go online by themselves.
+    pub auto: bool,
 }
 
 /// Published galleries (None when publishing isn't set up on this server).
@@ -541,6 +656,8 @@ pub fn galleries() -> Result<Option<Vec<Gallery>>> {
                 live: t["live_count"].as_i64().unwrap_or(0),
                 total: t["album_count"].as_i64().unwrap_or(0),
                 last_sync: t["last_sync_at"].as_f64(),
+                full: t["full_res"] == true,
+                auto: t["auto_sync"] == true,
             })
             .collect(),
     ))
@@ -802,6 +919,10 @@ pub enum Event {
     Change(Value),
     Thumb(String),
     Scan,
+    /// Reading folders: (files done, of how many).
+    Scanning(u64, u64),
+    /// A memory card came or went.
+    Cards,
     Resync,
     Disconnected,
 }
@@ -833,6 +954,8 @@ pub fn listen(since: i64, send: impl Fn(Event) -> bool + Send + 'static) {
                                 }
                                 "thumb" => v["id"].as_str().map(|s| Event::Thumb(s.to_string())),
                                 "scan" => Some(Event::Scan),
+                                "scan_progress" => Some(Event::Scanning(v["done"].as_u64().unwrap_or(0), v["total"].as_u64().unwrap_or(0))),
+                                "cards" => Some(Event::Cards),
                                 "resync" => Some(Event::Resync),
                                 _ => None,
                             };

@@ -1,7 +1,7 @@
 //! The toolbar, with fixed slots so nothing moves when the view changes:
 //!
 //! ```text
-//! [sidebar] title / subtitle ……… [search] [Years·Months·All] [View ▾] [Share] [⋯]
+//! [sidebar] title / subtitle ……… [search] [Years·Months·All] [View ▾] [Import] [Share] [⋯]
 //! ```
 //! The level control is shown in the Library only. Layout, library scope, ratings on tiles
 //! and zoom moved into the View menu (they are view settings, not navigation), and every
@@ -76,7 +76,7 @@ impl Photos {
             let on = AlbumSort::ALL.iter().position(|s| *s == self.albums.sort).unwrap_or(0);
             tb = tb.child(lumen_ui::controls::segmented_text(
                 "albums-sort",
-                &["Name", "Newest", "Size"],
+                &["Newest", "Name", "Size"],
                 66.,
                 on,
                 {
@@ -85,6 +85,10 @@ impl Photos {
                 },
                 window,
             ));
+            let live = self.albums.only_live;
+            tb = tb
+                .child(capsule("albums-live").child(capsule_button("albums-live-btn", "globe", true, live).tooltip(tip(if live { "Show All Albums" } else { "Only Published" })).on_click(cx.listener(|this, _, _, cx| this.toggle_live_albums(cx)))))
+                .child(capsule("albums-new").child(capsule_button("albums-new-btn", "list-add", true, false).tooltip(tip("New Album")).on_click(cx.listener(|this, _, _, cx| this.start_new_album(cx)))));
         }
         if let Scope::Album(_) = self.scope {
             let on = self.board_active() as usize;
@@ -128,6 +132,17 @@ impl Photos {
             ),
         )
         .child(
+            capsule("import").child(
+                capsule_button("import-btn", "folder-download", true, false)
+                    .tooltip(tip("Import"))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        this.import_menu(ev.position, w, cx)
+                    })),
+            ),
+        )
+        // nothing to share on the Albums page
+        .when(!self.in_albums(), |d| d.child(
             capsule("share").child(
                 capsule_button("share-btn", "document-send", !self.sel.is_empty() || self.viewer.is_some(), false)
                     .tooltip(tip("Share"))
@@ -136,7 +151,7 @@ impl Photos {
                         this.share_menu(ev.position, w, cx)
                     })),
             ),
-        )
+        ))
         .child(
             capsule("app-menu").child(
                 capsule_button("app-btn", "view-more-horizontal", true, false)
@@ -159,8 +174,8 @@ impl Photos {
         }
         if self.in_albums() {
             items.extend([
-                commands::item(crate::AlbumsByName).checked(self.albums.sort == AlbumSort::Name),
                 commands::item(crate::AlbumsByRecent).checked(self.albums.sort == AlbumSort::Recent),
+                commands::item(crate::AlbumsByName).checked(self.albums.sort == AlbumSort::Name),
                 commands::item(crate::AlbumsBySize).checked(self.albums.sort == AlbumSort::Size),
                 MenuItem::Separator,
                 commands::item(crate::ZoomIn),
@@ -237,10 +252,14 @@ impl Photos {
             return s;
         }
         match &self.status {
+            Status::Welcome(..) => return "First start".into(),
             Status::Starting => return "Starting the library…".into(),
             Status::Loading(n) => return format!("Loading the library… {}", group(*n)),
             Status::Offline(_) if self.lib.items.is_empty() => return "Offline".into(),
             _ => {}
+        }
+        if let (Some((done, of)), true) = (self.scanning, self.viewer.is_none()) {
+            return format!("Reading folders… {} of {}", group(done as usize), group(of as usize));
         }
         if self.board_active() && self.viewer.is_none() {
             let on = self.view.len();

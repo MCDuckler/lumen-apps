@@ -876,7 +876,8 @@ impl Photos {
                 .right_0()
                 .occlude()
                 .text_color(rgb(0xf5f5f7))
-                .child(div().absolute().inset_0().bg(entity_bg).opacity(backdrop))
+                // to the window's edge, past its padding
+                .child(div().absolute().inset_0().right(px(-INSET)).bg(entity_bg).opacity(backdrop))
                 .child(content)
                 .into_any_element(),
         )
@@ -1030,14 +1031,13 @@ impl Photos {
             item(crate::CopyAdjustments).enabled(image),
             item(crate::PasteAdjustments).enabled(image && self.org.clipboard.is_some()),
             MenuItem::Separator,
-            item(crate::AddToAlbum).enabled(!self.org.albums.is_empty()),
+            self.add_to_album_menu(std::slice::from_ref(&it.id)),
             self.add_to_board_menu(),
             item(crate::Keywords),
             item_as(if it.hidden { "Unhide" } else { "Hide" }, crate::Hide),
             MenuItem::Separator,
             item(crate::ShowInFiles),
             item(crate::OpenDefault),
-            item(crate::EditInWeb).enabled(image),
         ];
         lumen_ui::menu::open(window, at, items, cx);
     }
@@ -1147,8 +1147,7 @@ impl Photos {
                     .child(
                         lumen_ui::controls::button("v-reveal", Some("folder-open"), "Show in Files").on_click(move |_, _, _| {
                             if let Some(d) = &dir {
-                                let bin = dirs::home_dir().map(|h| h.join(".local/bin/lumen-files")).filter(|p| p.exists());
-                                let _ = std::process::Command::new(bin.as_deref().unwrap_or("lumen-files".as_ref())).arg(d).spawn();
+                                crate::share::reveal(d);
                             }
                         }),
                     )
@@ -1388,13 +1387,6 @@ pub fn histogram(h: &Hist) -> impl IntoElement {
         .child(bars(&h.r, 0xff453a80))
         .child(bars(&h.g, 0x32d74b80))
         .child(bars(&h.b, 0x0a84ff80))
-}
-
-/// Photoshopper's web editor for this photo, in its window (for what Edit mode doesn't do yet:
-/// overlays, looks, crop).
-pub fn open_editor(id: &str) {
-    let bin = dirs::home_dir().map(|h| h.join(".local/bin/photoshopper")).filter(|p| p.exists());
-    let _ = std::process::Command::new(bin.as_deref().unwrap_or("photoshopper".as_ref())).arg(format!("/#/edit/{id}")).spawn();
 }
 
 /// One redraw after the floating controls' idle time (they fade out).

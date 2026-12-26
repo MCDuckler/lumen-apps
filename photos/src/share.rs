@@ -90,7 +90,7 @@ enum Progress {
 
 impl Photos {
     /// The photos a share gesture is about: the one in the viewer, else the selection.
-    fn share_targets(&self) -> Vec<String> {
+    pub fn share_targets(&self) -> Vec<String> {
         match &self.viewer {
             Some(v) => vec![v.id.clone()],
             None => self.selected_ids(),
@@ -215,7 +215,7 @@ impl Photos {
     }
 
     /// A toast that stays while work runs.
-    fn progress(&mut self, text: String, cx: &mut Context<Self>) {
+    pub fn progress(&mut self, text: String, cx: &mut Context<Self>) {
         self.org.toast = Some(Toast { text, undo: false, at: Instant::now(), reveal: None, sticky: true });
         cx.notify();
     }
@@ -237,6 +237,9 @@ impl Photos {
         vec![
             item_as(if n > 1 { format!("Export {n} Photos…") } else { "Export…".into() }, crate::ExportPhotos).enabled(n > 0),
             item(crate::CopyPhotos).enabled(n > 0),
+            MenuItem::Separator,
+            item(crate::DenoisePhotos).enabled(ids.iter().any(|i| self.lib.get(i).is_some_and(|i| i.is_raw()))),
+            item(crate::MakeSlideshow).enabled(n > 1),
             MenuItem::Separator,
             item(crate::SetWallpaper).enabled(n == 1 && image),
             item(crate::OpenDefault).enabled(n == 1 && one.as_ref().is_some_and(|i| i.path.is_some())),
@@ -272,7 +275,7 @@ impl Photos {
         .detach();
     }
 
-    /// The photo (its edit, screen-sized) becomes Lumen's wallpaper.
+    /// The photo (its edit, screen-sized) becomes the wallpaper.
     pub fn set_wallpaper(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.share_targets().into_iter().next() else { return };
         cx.spawn(async move |this, cx| {
@@ -289,7 +292,7 @@ impl Photos {
                     }
                     let to = dir.join(format!("photos-{id}.jpg"));
                     api::save_preview(&id, 3840, &to).map_err(|e| e.to_string())?;
-                    set_setting("wallpaper", &to.to_string_lossy())
+                    wallpaper(&to)
                 })
                 .await;
             let _ = this.update(cx, |t, cx| match res {
@@ -311,8 +314,12 @@ impl Photos {
     /// importer (filed by date, verified, duplicates skipped), everything else copied into
     /// Pictures/Imports/<today> (files already inside a library folder are only rescanned).
     pub fn on_files_dropped(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
+        self.import_paths(paths.paths(), cx);
+    }
+
+    pub fn import_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         let mut files = Vec::new();
-        for p in paths.paths() {
+        for p in paths {
             collect(p, &mut files, 0);
         }
         if files.is_empty() {
@@ -321,7 +328,7 @@ impl Photos {
         }
         let n = files.len();
         // One folder dropped: its name labels the batch in Recently Imported.
-        let label = match paths.paths() {
+        let label = match paths {
             [p] if p.is_dir() => p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Dropped".into()),
             _ => "Dropped".into(),
         };
@@ -376,14 +383,18 @@ impl Photos {
         }
         match self.gallery_of(album) {
             Some(_) => vec![
-                MenuItem::Separator,
-                MenuItem::new("AirDrop Gallery Link…", crate::AirDropGalleryLink),
-                MenuItem::new("Copy Gallery Link", crate::CopyGalleryLink),
-                MenuItem::new("Show QR Code…", crate::GalleryQr),
-                MenuItem::new("Open Gallery", crate::OpenGallery),
-                MenuItem::new("Sync Gallery Now", crate::SyncGallery),
-                MenuItem::new("Take Gallery Offline…", crate::Unpublish),
-            ],
+                Some(MenuItem::Separator),
+                on_path("lumen-share").then(|| MenuItem::new("AirDrop Gallery Link…", crate::AirDropGalleryLink)),
+                Some(MenuItem::new("Copy Gallery Link", crate::CopyGalleryLink)),
+                Some(MenuItem::new("Show QR Code…", crate::GalleryQr)),
+                Some(MenuItem::new("Open Gallery", crate::OpenGallery)),
+                Some(MenuItem::new("Sync Gallery Now", crate::SyncGallery)),
+                Some(MenuItem::new("Gallery Options…", crate::GalleryOptions)),
+                Some(MenuItem::new("Take Gallery Offline…", crate::Unpublish)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
             None => vec![MenuItem::Separator, MenuItem::new("Publish as Gallery…", crate::PublishAlbum)],
         }
     }
@@ -650,17 +661,59 @@ fn copy_work(items: &[(String, Option<PathBuf>, bool)]) -> Result<(), String> {
                 f
             }
         };
-        uris += &format!("file://{}\r\n", file.display());
+        uris += &format!("{}\r\n", url_of(&file));
     }
     wl_copy("text/uri-list", uris.as_bytes())
 }
 
+/// Puts data on the clipboard under a type GPUI's own clipboard can't offer. The helper stays
+/// behind to serve it, so it outlives the app.
 pub(crate) fn wl_copy(mime: &str, data: &[u8]) -> Result<(), String> {
     use std::io::Write;
-    let mut c = Command::new("wl-copy").args(["--type", mime]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("wl-copy: {e}"))?;
-    c.stdin.take().ok_or("wl-copy")?.write_all(data).map_err(|e| e.to_string())?;
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    let (tool, args, package) = if wayland { ("wl-copy", vec!["--type", mime], "wl-clipboard") } else { ("xclip", vec!["-selection", "clipboard", "-t", mime], "xclip") };
+    let mut c = Command::new(tool).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|_| format!("“{package}” isn't installed"))?;
+    c.stdin.take().ok_or(tool)?.write_all(data).map_err(|e| e.to_string())?;
     c.wait().map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Is a program of this name installed?
+fn on_path(name: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
+}
+
+/// Sets the desktop's wallpaper: Lumen, GNOME and its relatives, or KDE Plasma.
+fn wallpaper(file: &Path) -> Result<(), String> {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_lowercase();
+    let run = |tool: &str, args: &[&str]| match Command::new(tool).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status() {
+        Ok(s) if s.success() => Ok(()),
+        _ => Err(format!("{tool} didn't take it")),
+    };
+    if desktop.contains("lumen") {
+        set_setting("wallpaper", &file.to_string_lossy())
+    } else if desktop.contains("kde") {
+        run("plasma-apply-wallpaperimage", &[&file.to_string_lossy()])
+    } else if ["gnome", "unity", "budgie", "pantheon"].iter().any(|d| desktop.contains(d)) {
+        let uri = url_of(file);
+        run("gsettings", &["set", "org.gnome.desktop.background", "picture-uri", &uri])?;
+        run("gsettings", &["set", "org.gnome.desktop.background", "picture-uri-dark", &uri])
+    } else {
+        Err("this desktop isn't supported".into())
+    }
+}
+
+/// `file://` address, with everything unusual escaped.
+fn url_of(p: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut s = String::from("file://");
+    for b in p.as_os_str().as_bytes() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => s.push(*b as char),
+            _ => s += &format!("%{b:02X}"),
+        }
+    }
+    s
 }
 
 /// Writes `key = value` into Lumen's settings file (the compositor rereads it on change).
