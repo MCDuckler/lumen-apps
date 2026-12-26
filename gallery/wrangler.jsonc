@@ -1,0 +1,27 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "gallery",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-09-01",
+
+  // Static shell (HTML/CSS/JS). Photos never live here — they come out of R2.
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "404-page",
+    // Only gallery paths pay for a Worker invocation; the shell is served
+    // straight off the asset CDN.
+    "run_worker_first": ["/g/*"]
+  },
+
+  "r2_buckets": [
+    {
+      "binding": "GALLERY",
+      "bucket_name": "photoshopper-gallery"
+    }
+  ],
+
+  "observability": {
+    "enabled": true
+  }
+}

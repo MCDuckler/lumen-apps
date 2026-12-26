@@ -1,0 +1,181 @@
+/*
+ * Photoshopper3000 gallery — site-specific rules only. Tokens, type, the
+ * star, buttons, the film frame, lightbox, dialog and toast come from
+ * shared/ui.css (copied in by build.sh from the app's design system).
+ */
+/* ------------------------------------------------------------------- head */
+
+.head {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: var(--ground);
+  border-bottom: 1px solid var(--hair);
+}
+.head__in {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  padding: 18px clamp(16px, 4vw, 48px);
+  max-width: 2400px;
+  margin: 0 auto;
+}
+.head__title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.head__meta {
+  color: var(--ink-soft);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  padding-left: 10px;
+  border-left: 1px solid var(--hair);
+}
+.head__acts { margin-left: auto; display: flex; gap: 4px; }
+
+/* Buttons are type, not boxes: a hairline underline on hover, nothing else. */
+.act {
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+  background: none;
+  border: 0;
+  border-bottom: 1px solid transparent;
+  padding: 5px 8px;
+  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color .12s, border-color .12s;
+}
+.act:hover { color: var(--ink); border-bottom-color: var(--red); }
+.act--icon { font-size: 13px; letter-spacing: 0; }
+.act--go {
+  color: var(--red);
+  border-bottom-color: var(--red);
+  font-weight: 700;
+}
+.act--go:hover { color: var(--ink); border-bottom-color: var(--ink); }
+.act[disabled] { opacity: .35; pointer-events: none; }
+
+/* ------------------------------------------------------------------ stage */
+
+.stage {
+  padding: clamp(20px, 4vw, 56px) clamp(16px, 4vw, 48px) 96px;
+  max-width: 2400px;
+  margin: 0 auto;
+}
+.loading, .empty {
+  padding: 24vh 0;
+  text-align: center;
+  color: var(--ink-soft);
+}
+.empty p { margin: 4px 0; font-size: 13px; }
+.empty__mark { color: var(--red); font-size: 18px; margin-bottom: 18px; }
+
+/* Rows are packed in JS (justified, like a hang), so the grid is a column. */
+.grid { display: flex; flex-direction: column; gap: var(--gap); }
+.grid[hidden] { display: none; }
+.row { display: flex; gap: var(--gap); }
+
+.cell { position: relative; cursor: pointer; }
+.cell .frame img { opacity: 0; transition: opacity .2s ease-out; }
+.cell .frame img.ready { opacity: 1; }
+
+/* Selection is a star: hairline outline on hover, solid red when picked.
+   `pointer-events` stays off until it is visible so it cannot steal a tap on
+   touch, where the way in is long-press instead. */
+.cell__star {
+  position: absolute;
+  top: 12px; left: 12px;
+  font-size: 19px;
+  color: transparent;
+  -webkit-text-stroke: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .12s ease-out;
+  filter: drop-shadow(0 1px 2px rgba(0,0,0,0.35));
+}
+.cell__star svg { fill: none; stroke: #fff; stroke-width: 1.6; }
+.cell:hover .cell__star,
+body.selecting .cell__star,
+.cell.picked .cell__star {
+  opacity: 1;
+  pointer-events: auto;
+}
+.cell__star:hover svg { stroke: var(--red); }
+.cell.picked .cell__star svg { fill: var(--red); stroke: var(--red); }
+.cell.picked .frame { box-shadow: 0 0 0 1px var(--red), 0 0 0 3px var(--red), 0 2px 14px var(--shadow); }
+
+/* ------------------------------------------------------------------- foot */
+
+.foot {
+  position: fixed;
+  left: 0; right: 0; bottom: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px clamp(16px, 4vw, 48px);
+  padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  background: var(--ground);
+  border-top: 1px solid var(--hair);
+}
+.foot__row { display: flex; align-items: baseline; gap: 16px; }
+.foot__row--main { align-items: flex-end; }
+/* The share needs two taps (see prepareShare). Rather than explain that, the
+   button changes state: its label always names what the NEXT press does, and
+   once it is armed it becomes the only filled element on the whole page —
+   impossible to read as anything but "press this". */
+.act--ready {
+  color: #fff;
+  background: var(--red);
+  border-bottom-color: var(--red);
+  font-weight: 700;
+  padding: 8px 14px;
+  animation: readyBlink 1.4s ease-in-out 3;
+}
+.act--ready:hover { color: #fff; filter: brightness(1.08); }
+.act--busy { color: var(--ink); border-bottom-color: var(--hair); }
+/* Red means "this is the next thing to press". Once the share is armed it is
+   the only red control, so .zip steps back rather than competing. */
+.foot__acts:has(.act--ready) .act--go {
+  color: var(--ink-soft);
+  border-bottom-color: transparent;
+  font-weight: 500;
+}
+.foot__acts:has(.act--ready) .act--go:hover { color: var(--ink); border-bottom-color: var(--ink); }
+
+@keyframes readyBlink {
+  0%, 100% { transform: none; }
+  50%      { transform: scale(1.04); }
+}
+.foot[hidden] { display: none; }
+.foot__count {
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+.foot__acts { margin-left: auto; display: flex; gap: 10px; flex-wrap: wrap; justify-content: flex-end; align-items: flex-end; }
+.foot__bar { position: absolute; left: 0; top: 0; height: 2px; width: 100%; }
+.foot__bar span { display: block; height: 100%; width: 0; background: var(--red); transition: width .2s linear; }
+
+@media (max-width: 640px) {
+  :root { --gap: 12px; --nav-w: 46px; }
+  .head__in { padding: 14px 14px; gap: 10px; }
+  .head__meta { display: none; }
+  .stage { padding: 14px 14px 100px; }
+  .lb__bar { flex-wrap: wrap; gap: 10px; }
+  .foot__row--main .foot__acts { margin-left: 0; justify-content: space-between; width: 100%; }
+  .frame--lb img { max-height: calc(100vh - 215px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cell .frame img, .foot__bar span, .star--beat { transition: none; animation: none; }
+}

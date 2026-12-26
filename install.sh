@@ -16,5 +16,17 @@ for pair in files:Files settings:Settings photos:Photos; do
     install -Dm644 "$here/data/icons/$id.svg" "$icons/$id.svg"
     echo "installed $name"
 done
+if [ -x "$here/target/release/photoshopper-engine" ]; then
+    install -Dm755 "$here/target/release/photoshopper-engine" "$bin/.photoshopper-engine.new"
+    mv -f "$bin/.photoshopper-engine.new" "$bin/photoshopper-engine"
+    # The basic looks; what is there already stays.
+    for kind in luts leaks borders; do
+        mkdir -p "$HOME/.local/share/photoshopper3000/$kind"
+        cp -n "$here/data/looks/$kind/"* "$HOME/.local/share/photoshopper3000/$kind/" 2>/dev/null || true
+    done
+    # Run as a service, it comes back by itself; else the next window starts the new one.
+    systemctl --user try-restart photoshopper3000 2>/dev/null || true
+    echo "installed photoshopper-engine"
+fi
 gtk-update-icon-cache -q -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
 update-desktop-database -q "$apps" 2>/dev/null || true

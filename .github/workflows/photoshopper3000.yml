@@ -1,0 +1,46 @@
+# Builds the AppImage. A tag photoshopper3000-vX.Y.Z also makes a draft release with it.
+name: Photoshopper3000
+on:
+  push:
+    tags: ["photoshopper3000-v*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  # The film looks: a release asset of their own, so the repository stays small.
+  LOOKS: https://github.com/MCDuckler/lumen-apps/releases/download/film-looks-1/film-looks.tar.zst
+  LOOKS_SHA256: "2b4765463bcaaa4c34a8bc8981375acb199bc3e18e107ec2dec16a2bb2172573"
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Libraries
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends libraw-dev liblensfun-dev libglib2.0-dev liblcms2-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libwayland-dev libxcb1-dev libfontconfig-dev libfreetype-dev patchelf squashfs-tools zstd
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: p3k-${{ hashFiles('Cargo.lock') }}
+      - name: Film looks
+        run: |
+          curl -sfL "$LOOKS" -o "$RUNNER_TEMP/film-looks.tar.zst"
+          echo "$LOOKS_SHA256  $RUNNER_TEMP/film-looks.tar.zst" | sha256sum -c
+      - name: Tests
+        run: cargo test --release -p photoshopper-engine -p p3k-render -p lumen-photos
+      - name: Build
+        run: packaging/build.sh dist "$RUNNER_TEMP/film-looks.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: photoshopper3000
+          path: dist/*
+      - name: Draft release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --draft --title "Photoshopper3000 ${GITHUB_REF_NAME#photoshopper3000-v}" --generate-notes dist/*

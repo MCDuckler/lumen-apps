@@ -1,0 +1,526 @@
+/*
+ * Photoshopper3000 — the white cube. Shared by the app and the gallery site.
+ *
+ * Rules: Helvetica, uppercase tracking on labels, hairlines instead of boxes,
+ * exactly one accent (red), the five-point star as the only ornament, and the
+ * paper-mat film frame on every print. Chrome recedes; photographs are the UI.
+ * Two modes (light/dark) via <html data-mode> or the OS preference.
+ */
+
+:root {
+  --ground:     #ffffff;
+  --ground-2:   #f5f5f5;
+  --ground-3:   #ececec;
+  --ink:        #0d0d0d;
+  --ink-soft:   #767676;
+  --ink-faint:  #b4b4b4;
+  --hair:       #dcdcdc;
+  --hair-2:     #ececec;
+  --mat:        #ffffff;        /* the print's paper mat — stays white in dark mode */
+  --print-line: #101010;        /* thin rule between photo and mat */
+  --edge:       #d2d2d2;        /* frame hairline on a white wall */
+  --red:        #e4002b;
+  --red-ink:    #ffffff;
+  --ok:         #2c8a3c;
+  --shadow:     rgba(0, 0, 0, 0.14);
+  --shadow-2:   rgba(0, 0, 0, 0.22);
+  --scrim:      rgba(0, 0, 0, 0.5);
+  --field:      #ffffff;
+  --track:      #d9d9d9;
+  --wall:       #f2f2f2;        /* editor wall behind the print */
+
+  --sans: "Helvetica Neue", Helvetica, Arial, "Nimbus Sans", "Liberation Sans", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  --gap: 18px;
+  --pad: clamp(16px, 3vw, 40px);
+  --nav-w: clamp(56px, 7vw, 104px);
+  --lb-pad: clamp(16px, 1.8vw, 28px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-t: env(safe-area-inset-top, 0px);
+}
+
+html[data-mode="dark"] {
+  --ground:     #0b0b0b;
+  --ground-2:   #131313;
+  --ground-3:   #1b1b1b;
+  --ink:        #f2f2f2;
+  --ink-soft:   #8a8a8a;
+  --ink-faint:  #4a4a4a;
+  --hair:       #262626;
+  --hair-2:     #1d1d1d;
+  --mat:        #fafafa;
+  --edge:       #000000;
+  --shadow:     rgba(0, 0, 0, 0.6);
+  --shadow-2:   rgba(0, 0, 0, 0.8);
+  --scrim:      rgba(0, 0, 0, 0.7);
+  --field:      #121212;
+  --track:      #333333;
+  --wall:       #101010;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: dark) {
+  html:not([data-mode="light"]) {
+    --ground:     #0b0b0b;
+    --ground-2:   #131313;
+    --ground-3:   #1b1b1b;
+    --ink:        #f2f2f2;
+    --ink-soft:   #8a8a8a;
+    --ink-faint:  #4a4a4a;
+    --hair:       #262626;
+    --hair-2:     #1d1d1d;
+    --mat:        #fafafa;
+    --edge:       #000000;
+    --shadow:     rgba(0, 0, 0, 0.6);
+    --shadow-2:   rgba(0, 0, 0, 0.8);
+    --scrim:      rgba(0, 0, 0, 0.7);
+    --field:      #121212;
+    --track:      #333333;
+    --wall:       #101010;
+    color-scheme: dark;
+  }
+}
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--ground);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 13px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  -webkit-text-size-adjust: 100%;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  -webkit-tap-highlight-color: transparent;
+}
+[hidden] { display: none !important; }
+.sprite { position: absolute; width: 0; height: 0; }
+.soft { color: var(--ink-soft); }
+.faint { color: var(--ink-faint); }
+.red { color: var(--red); }
+.mono { font-family: var(--mono); }
+.grow { flex: 1 1 auto; min-width: 0; }
+.row { display: flex; align-items: center; gap: 10px; }
+.wrap { flex-wrap: wrap; }
+.nowrap { white-space: nowrap; }
+.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hair-t { border-top: 1px solid var(--hair); }
+.hair-b { border-bottom: 1px solid var(--hair); }
+
+/* ------------------------------------------------------------------ type */
+
+.label, .head__title, .dlg__title, .sec__title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.meta {
+  color: var(--ink-soft);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+}
+.note { font-size: 11px; color: var(--ink-soft); line-height: 1.5; letter-spacing: 0.02em; }
+.note.err { color: var(--red); }
+.kbd {
+  display: inline-block;
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border: 1px solid var(--hair);
+  border-bottom-width: 2px;
+  border-radius: 3px;
+  color: var(--ink);
+  background: var(--ground-2);
+  min-width: 18px;
+  text-align: center;
+}
+
+/* ------------------------------------------------------------------ star */
+
+.star { display: inline-flex; align-items: center; justify-content: center; line-height: 0; }
+.star svg, .mark svg { width: 1em; height: 1em; fill: currentColor; display: block; }
+.mark { display: inline-block; line-height: 0; color: var(--red); font-size: 15px; }
+.star--beat { color: var(--red); font-size: 22px; animation: beat 1.6s ease-in-out infinite; }
+@keyframes beat {
+  0%, 100% { opacity: .25; transform: scale(.9); }
+  50%      { opacity: 1;   transform: scale(1); }
+}
+
+/* --------------------------------------------------------------- buttons */
+
+/* Buttons are type, not boxes: a hairline underline on hover, nothing else. */
+button, .act { font: inherit; color: inherit; }
+.act {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+  background: none;
+  border: 0;
+  border-bottom: 1px solid transparent;
+  padding: 6px 8px;
+  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color .12s, border-color .12s;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  line-height: 1.2;
+}
+.act:hover { color: var(--ink); border-bottom-color: var(--red); }
+.act.on, .act[aria-pressed="true"] { color: var(--ink); border-bottom-color: var(--ink); }
+.act--go { color: var(--red); border-bottom-color: var(--red); font-weight: 700; }
+.act--go:hover { color: var(--ink); border-bottom-color: var(--ink); }
+.act--fill {
+  color: var(--red-ink);
+  background: var(--red);
+  border-bottom-color: var(--red);
+  font-weight: 700;
+  padding: 8px 14px;
+}
+.act--fill:hover { color: var(--red-ink); filter: brightness(1.08); border-bottom-color: var(--red); }
+.act--ink { color: var(--ground); background: var(--ink); border-bottom-color: var(--ink); padding: 8px 14px; }
+.act--ink:hover { color: var(--ground); filter: brightness(1.2); }
+.act--icon { font-size: 14px; letter-spacing: 0; padding: 4px 6px; }
+.act--lg { font-size: 12px; padding: 8px 12px; }
+.act[disabled], .act.busy { opacity: .35; pointer-events: none; }
+.act .kbd { margin-left: 4px; }
+
+/* A quiet bordered button for forms and sheets. */
+.btn {
+  font: inherit;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  color: var(--ink);
+  background: var(--ground);
+  border: 1px solid var(--hair);
+  padding: 7px 12px;
+  cursor: pointer;
+  min-height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  transition: border-color .12s, background .12s;
+}
+.btn:hover { border-color: var(--ink); }
+.btn:active { background: var(--ground-2); }
+.btn.on { border-color: var(--ink); background: var(--ink); color: var(--ground); }
+.btn--red { border-color: var(--red); color: var(--red); }
+.btn--red:hover { background: var(--red); color: var(--red-ink); }
+.btn--sm { min-height: 28px; padding: 4px 9px; font-size: 11px; }
+.btn[disabled] { opacity: .35; pointer-events: none; }
+
+/* Segmented control: hairline group, ink fill for the active one. */
+.seg { display: inline-flex; border: 1px solid var(--hair); }
+.seg > button {
+  font: inherit;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  background: none;
+  border: 0;
+  border-right: 1px solid var(--hair);
+  color: var(--ink-soft);
+  padding: 6px 10px;
+  cursor: pointer;
+  min-height: 30px;
+}
+.seg > button:last-child { border-right: 0; }
+.seg > button:hover { color: var(--ink); }
+.seg > button.on { background: var(--ink); color: var(--ground); }
+
+/* Chip: small rounded-square tag. */
+.chip {
+  font: inherit;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--ink);
+  background: var(--ground);
+  border: 1px solid var(--hair);
+  padding: 4px 9px;
+  cursor: pointer;
+  min-height: 26px;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.chip:hover { border-color: var(--ink); }
+.chip.on, .chip.active { background: var(--ink); color: var(--ground); border-color: var(--ink); }
+.chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* ----------------------------------------------------------------- forms */
+
+.field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.field > label { font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-soft); }
+input[type="text"], input[type="url"], input[type="number"], input[type="password"], input[type="search"], select, textarea {
+  font: inherit;
+  color: var(--ink);
+  background: var(--field);
+  border: 1px solid var(--hair);
+  padding: 7px 9px;
+  min-height: 34px;
+  width: 100%;
+  border-radius: 0;
+  -webkit-appearance: none;
+  appearance: none;
+}
+input:focus, select:focus, textarea:focus { outline: none; border-color: var(--ink); }
+select { padding-right: 26px; background-image: linear-gradient(45deg, transparent 50%, var(--ink-soft) 50%), linear-gradient(135deg, var(--ink-soft) 50%, transparent 50%); background-position: calc(100% - 15px) 55%, calc(100% - 10px) 55%; background-size: 5px 5px; background-repeat: no-repeat; }
+input[type="checkbox"] { accent-color: var(--red); width: 16px; height: 16px; margin: 0; }
+label.check { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; cursor: pointer; }
+input[type="range"] { -webkit-appearance: none; appearance: none; width: 100%; height: 22px; background: transparent; margin: 0; }
+input[type="range"]::-webkit-slider-runnable-track { height: 1px; background: var(--track); }
+input[type="range"]::-moz-range-track { height: 1px; background: var(--track); }
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: 14px; height: 14px; margin-top: -6.5px;
+  background: var(--ground); border: 1.5px solid var(--ink); border-radius: 50%;
+  cursor: pointer;
+}
+input[type="range"]::-moz-range-thumb { width: 12px; height: 12px; background: var(--ground); border: 1.5px solid var(--ink); border-radius: 50%; }
+input[type="range"]:active::-webkit-slider-thumb, input[type="range"]:focus::-webkit-slider-thumb { border-color: var(--red); background: var(--red); }
+input[type="range"]:disabled { opacity: .4; }
+
+/* --------------------------------------------------------------- the print */
+
+.frame {
+  background: var(--mat);
+  padding: var(--mat-pad, 16px);
+  box-shadow: 0 0 0 1px var(--edge), 0 2px 14px var(--shadow);
+  line-height: 0;
+  position: relative;
+}
+/* Photo → thin black rule → white mat → outer hairline. The rule is a
+   box-shadow rather than a border so it costs no layout. */
+.frame img, .frame canvas, .frame .print__img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  box-shadow: 0 0 0 4px var(--print-line);
+}
+
+/* --------------------------------------------------------------- lists */
+
+.list { display: flex; flex-direction: column; }
+.list__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 6px;
+  border-bottom: 1px solid var(--hair-2);
+  cursor: pointer;
+  font-size: 13px;
+  min-height: 40px;
+}
+.list__item:hover { background: var(--ground-2); }
+.list__item.on { color: var(--red); }
+.list__item .count { margin-left: auto; color: var(--ink-soft); font-size: 11px; letter-spacing: 0.06em; }
+.list__item .act { padding: 2px 6px; }
+
+/* ------------------------------------------------------------------ head */
+
+.head {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: var(--ground);
+  border-bottom: 1px solid var(--hair);
+  padding-top: var(--safe-t);
+}
+.head__in {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px var(--pad);
+  min-height: 52px;
+}
+.head__title { margin: 0; white-space: nowrap; }
+.head__meta { color: var(--ink-soft); font-size: 11px; letter-spacing: 0.06em; padding-left: 12px; border-left: 1px solid var(--hair); white-space: nowrap; }
+.head__acts { margin-left: auto; display: flex; gap: 2px; align-items: center; }
+.brand { display: inline-flex; align-items: center; gap: 8px; text-decoration: none; color: inherit; cursor: pointer; }
+.brand .mark { font-size: 15px; }
+
+/* ----------------------------------------------------------------- dialog */
+
+.dlg {
+  border: 1px solid var(--hair);
+  background: var(--ground);
+  color: var(--ink);
+  padding: 0;
+  width: min(440px, calc(100vw - 32px));
+  max-height: min(86vh, 900px);
+  box-shadow: 0 20px 60px var(--shadow-2);
+  margin: auto;
+}
+.dlg--wide { width: min(720px, calc(100vw - 32px)); }
+.dlg--full { width: min(960px, calc(100vw - 24px)); max-height: calc(100vh - 24px); }
+.dlg::backdrop { background: var(--scrim); }
+.dlg__in { display: flex; flex-direction: column; max-height: inherit; min-height: 0; }
+.dlg__head { display: flex; align-items: center; gap: 12px; padding: 18px 22px 12px; }
+.dlg__head .act { margin-left: auto; }
+.dlg__title { margin: 0; }
+.dlg__body { padding: 4px 22px 18px; overflow: auto; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+.dlg__status { margin: 0; font-size: 11px; letter-spacing: 0.06em; color: var(--ink-soft); min-height: 1.4em; }
+.dlg__acts { display: flex; justify-content: flex-end; align-items: center; gap: 12px; padding: 12px 22px 18px; border-top: 1px solid var(--hair-2); }
+.dlg__acts .act--fill { margin-left: 4px; }
+@media (max-width: 640px) {
+  .dlg { width: calc(100vw - 16px); }
+  .dlg--full { width: 100vw; max-height: 100vh; margin: 0; border: 0; }
+}
+
+/* Bottom sheet — for actions on a phone (and the selection bar anywhere). */
+.sheet {
+  position: fixed;
+  left: 0; right: 0; bottom: 0;
+  z-index: 30;
+  background: var(--ground);
+  border-top: 1px solid var(--hair);
+  padding: 12px var(--pad) calc(12px + var(--safe-b));
+  box-shadow: 0 -8px 30px var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transform: translateY(0);
+  transition: transform .18s ease-out;
+}
+.sheet[hidden] { display: none; }
+.sheet__row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.sheet__count { font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; }
+.sheet__acts { margin-left: auto; display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.sheet__bar { position: absolute; left: 0; top: -1px; height: 2px; width: 100%; }
+.sheet__bar span { display: block; height: 100%; width: 0; background: var(--red); transition: width .2s linear; }
+
+/* Popover menu anchored to a button (falls back to a sheet on phones). */
+.menu {
+  position: fixed;
+  z-index: 40;
+  min-width: 200px;
+  background: var(--ground);
+  border: 1px solid var(--hair);
+  box-shadow: 0 10px 30px var(--shadow-2);
+  padding: 6px 0;
+}
+.menu__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 16px;
+  font-size: 12px;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.menu__item:hover { background: var(--ground-2); }
+.menu__item.red { color: var(--red); }
+.menu__item.disabled { color: var(--ink-faint); pointer-events: none; }
+.menu__item .kbd { margin-left: auto; }
+.menu__sep { height: 1px; background: var(--hair); margin: 6px 0; }
+.menu__label { padding: 6px 16px 2px; font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-soft); }
+.scrim { position: fixed; inset: 0; z-index: 39; background: transparent; }
+.scrim--dark { background: var(--scrim); }
+
+/* ------------------------------------------------------------------ toast */
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(24px + var(--safe-b));
+  transform: translateX(-50%);
+  z-index: 60;
+  background: var(--ink);
+  color: var(--ground);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 10px 18px;
+  max-width: 86vw;
+  text-align: center;
+  pointer-events: none;
+}
+
+/* Progress: a red hairline. */
+.prog { height: 2px; background: var(--hair); width: 100%; position: relative; }
+.prog > span { display: block; height: 100%; width: 0; background: var(--red); transition: width .2s linear; }
+
+/* --------------------------------------------------------------- lightbox */
+
+.lb {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: var(--ground);
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  grid-template-rows: 1fr auto;
+  align-items: center;
+}
+.lb__figure {
+  grid-column: 2;
+  grid-row: 1;
+  margin: 0;
+  padding: clamp(18px, 4vw, 56px) 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  min-width: 0;
+}
+.frame--lb { --mat-pad: var(--lb-pad); }
+.frame--lb img {
+  width: auto; height: auto;
+  max-width: min(calc(100vw - 2 * var(--nav-w) - 2 * var(--lb-pad) - 24px), 1800px);
+  max-height: calc(100vh - 200px);
+  object-fit: contain;
+}
+.lb__nav {
+  grid-row: 1;
+  align-self: stretch;
+  width: var(--nav-w);
+  border: 0;
+  background: none;
+  color: var(--ink-soft);
+  font-family: var(--sans);
+  font-size: 17px;
+  cursor: pointer;
+  transition: color .12s;
+}
+.lb__nav:hover { color: var(--red); }
+.lb__nav--prev { grid-column: 1; }
+.lb__nav--next { grid-column: 3; }
+.lb__close {
+  position: absolute;
+  top: calc(16px + var(--safe-t)); right: var(--pad);
+  z-index: 2;
+}
+.lb__bar {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px var(--pad);
+  padding-bottom: calc(14px + var(--safe-b));
+  border-top: 1px solid var(--hair);
+  min-height: 52px;
+}
+.lb__name { font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.lb__meta { color: var(--ink-soft); font-size: 11px; letter-spacing: 0.06em; display: inline-flex; gap: 18px; }
+.lb__acts { margin-left: auto; display: flex; gap: 2px; align-items: center; }
+@media (max-width: 640px) {
+  :root { --gap: 12px; --nav-w: 40px; }
+  .head__in { padding: 10px 14px; gap: 10px; }
+  .lb__bar { flex-wrap: wrap; gap: 8px; }
+  .frame--lb img { max-height: calc(100vh - 215px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .star--beat, .sheet, .prog > span { transition: none; animation: none; }
+}

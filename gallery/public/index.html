@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="color-scheme" content="light dark">
+<title>Gallery</title>
+<link rel="stylesheet" href="/shared/ui.css">
+<link rel="stylesheet" href="/app.css">
+<link rel="icon" href="/favicon.png">
+</head>
+<body>
+
+<svg class="sprite" aria-hidden="true" focusable="false" width="0" height="0">
+  <symbol id="star" viewBox="1.92 1.4 20.16 19.18">
+    <path d="M12.0 1.4 L14.56 8.48 L22.08 8.72 L16.14 13.34 L18.23 20.58 L12.0 16.35 L5.77 20.58 L7.86 13.34 L1.92 8.72 L9.44 8.48 Z"/>
+  </symbol>
+</svg>
+
+<header class="head">
+  <div class="head__in">
+    <span class="mark" aria-hidden="true"><svg><use href="#star"/></svg></span>
+    <h1 class="head__title" id="title">Gallery</h1>
+    <div class="head__meta" id="meta"></div>
+    <div class="head__acts">
+      <button class="act" id="select-btn" hidden>Select</button>
+      <button class="act" id="theme" title="Light / dark" aria-label="Light or dark">Dark</button>
+    </div>
+  </div>
+</header>
+
+<main class="stage">
+  <div class="loading" id="loading" aria-label="Loading">
+    <span class="star star--beat"><svg><use href="#star"/></svg></span>
+  </div>
+  <div class="grid" id="grid" hidden></div>
+  <div class="empty" id="empty" hidden>
+    <span class="star empty__mark"><svg><use href="#star"/></svg></span>
+    <p>Nothing here</p>
+    <p class="soft">Galleries are unlisted — open the link you were sent.</p>
+  </div>
+</main>
+
+<footer class="foot" id="foot" hidden>
+  <div class="foot__row">
+    <span class="foot__count" id="sel-count">Select photos</span>
+    <div class="foot__acts">
+      <button class="act" id="sel-all">All</button>
+      <button class="act" id="sel-none">None</button>
+      <button class="act" id="sel-exit">Done</button>
+    </div>
+  </div>
+  <div class="foot__row foot__row--main">
+    <div class="foot__acts">
+      <button class="act act--go" id="sel-zip">Download .zip</button>
+      <button class="act" id="sel-photos" hidden>Save to Photos</button>
+    </div>
+  </div>
+  <div class="foot__bar" id="progress" hidden><span id="progress-fill"></span></div>
+</footer>
+
+<div id="lightbox" class="lb" hidden>
+  <button class="lb__close" id="lb-close" aria-label="Close">Close</button>
+  <button class="lb__nav lb__nav--prev" id="lb-prev" aria-label="Previous">←</button>
+  <figure class="lb__figure">
+    <div class="frame frame--lb"><img id="lb-img" alt=""></div>
+  </figure>
+  <button class="lb__nav lb__nav--next" id="lb-next" aria-label="Next">→</button>
+  <div class="lb__bar">
+    <span class="lb__name" id="lb-name"></span>
+    <span class="lb__meta" id="lb-meta"></span>
+    <a class="act act--go" id="lb-dl" href="#" hidden>Download</a>
+  </div>
+</div>
+
+<dialog class="dlg" id="share-dlg" aria-labelledby="dlg-title">
+  <div class="dlg__in">
+    <h2 class="dlg__title" id="dlg-title">Save to Photos</h2>
+    <p class="dlg__status" id="dlg-status">Preparing</p>
+    <div class="dlg__bar"><span id="dlg-fill"></span></div>
+    <div class="dlg__acts">
+      <button class="act" id="dlg-cancel" type="button">Cancel</button>
+      <button class="act act--ready" id="dlg-go" type="button" disabled>Open share sheet →</button>
+    </div>
+  </div>
+</dialog>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="/app.js"></script>
+</body>
+</html>

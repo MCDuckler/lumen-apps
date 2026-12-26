@@ -1,0 +1,34 @@
+pkgname=photoshopper3000
+pkgver=1.0.0
+pkgrel=1
+pkgdesc='Photo library and RAW editor'
+arch=(x86_64)
+url='https://github.com/MCDuckler/lumen-apps'
+license=(GPL-3.0-or-later CC-BY-SA-4.0)
+depends=(gcc-libs glibc lcms2 libraw lensfun libxcb libxkbcommon libxkbcommon-x11 fontconfig vulkan-driver)
+makedepends=(cargo git)
+optdepends=('ffmpeg: videos, HEIC photos and slideshows'
+            'wl-clipboard: copy photos to other apps (Wayland)'
+            'xclip: copy photos to other apps (X11)')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/$pkgname-v$pkgver.tar.gz"
+        "$url/releases/download/film-looks-1/film-looks.tar.zst")
+noextract=(film-looks.tar.zst)
+sha256sums=(SKIP  # filled in once the tag exists
+            2b4765463bcaaa4c34a8bc8981375acb199bc3e18e107ec2dec16a2bb2172573)
+
+build() {
+  cd "lumen-apps-$pkgname-v$pkgver"
+  cargo build --release -p lumen-photos -p photoshopper-engine
+}
+
+package() {
+  cd "lumen-apps-$pkgname-v$pkgver"
+  install -Dm755 target/release/lumen-photos "$pkgdir/usr/bin/photoshopper3000"
+  install -Dm755 target/release/photoshopper-engine "$pkgdir/usr/bin/photoshopper-engine"
+  install -d "$pkgdir/usr/share/photoshopper3000"
+  cp -r data/looks/* "$pkgdir/usr/share/photoshopper3000/"
+  tar --zstd --no-same-owner -xf "$srcdir/film-looks.tar.zst" -C "$pkgdir/usr/share/photoshopper3000/luts"
+  sed 's|@BIN@/lumen-photos|photoshopper3000|' data/dev.lumen.Photos.desktop | install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/dev.lumen.Photos.desktop"
+  install -Dm644 data/icons/dev.lumen.Photos.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/dev.lumen.Photos.svg"
+  install -Dm644 NOTICE.md "$pkgdir/usr/share/licenses/$pkgname/NOTICE.md"
+}
