@@ -103,7 +103,7 @@ pub const LIGHT: Palette = Palette {
     accent_drop: 0x007aff40,
     accent_ring: 0x007affcc,
     accent_text_sel: 0x007aff55,
-    light_off: 0x00000026,
+    light_off: 0x8080804d, // also seen on the black viewer
 };
 
 /// rekordbox's matte: near-black ground, solid grey controls, its blue.

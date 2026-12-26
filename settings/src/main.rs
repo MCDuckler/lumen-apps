@@ -570,7 +570,7 @@ impl Render for Settings {
         let body = pages::render(self, window, cx);
         let can_back = !self.back.is_empty();
         let can_fwd = !self.fwd.is_empty();
-        chrome::window_root()
+        chrome::window_root(window)
             .key_context("Settings")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_back))

@@ -12,15 +12,106 @@ use gpui::{div, prelude::*, px, rgb, rgba, Div, FontWeight, Hsla, MouseButton, S
 
 /// The window's root: solid background, the inset around the sidebar pane, the app font.
 /// Add key context, focus and actions on it, then the sidebar pane and the main column.
-pub fn window_root() -> Div {
+pub fn window_root(window: &mut Window) -> Div {
+    let free = own_frame(window);
     div()
         .size_full()
+        .when_some(free, |d, t| {
+            let r = |tiled: bool| if tiled { px(0.) } else { px(CORNER) };
+            d.rounded_tl(r(t.top || t.left))
+                .rounded_tr(r(t.top || t.right))
+                .rounded_bl(r(t.bottom || t.left))
+                .rounded_br(r(t.bottom || t.right))
+                .child(resize_edges(t))
+        })
         .flex()
         .bg(rgb(pal().window_bg))
         .text_color(Hsla::from(rgb(pal().text)))
         .font_family(FONT)
         .p(px(INSET))
         .gap(px(INSET))
+}
+
+const CORNER: f32 = 12.;
+/// How far into the window its edges can be grabbed, and its corners.
+const EDGE: f32 = 5.;
+const EDGE_CORNER: f32 = 14.;
+
+fn on_lumen_desktop() -> bool {
+    static LUMEN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LUMEN.get_or_init(|| std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.to_lowercase().contains("lumen")))
+}
+
+/// On desktops that leave the frame to the app (GNOME, KDE on Wayland): which sides are free.
+/// None where Lumen or a title bar does it. Makes the window's corners see-through once.
+fn own_frame(window: &mut Window) -> Option<gpui::Tiling> {
+    if !cfg!(target_os = "linux") || on_lumen_desktop() {
+        return None;
+    }
+    let gpui::Decorations::Client { tiling } = window.window_decorations() else { return None };
+    thread_local!(static CLEARED: std::cell::RefCell<Vec<gpui::WindowId>> = const { std::cell::RefCell::new(Vec::new()) });
+    let id = window.window_handle().window_id();
+    if CLEARED.with(|c| !c.borrow().contains(&id)) {
+        CLEARED.with(|c| c.borrow_mut().push(id));
+        window.set_background_appearance(gpui::WindowBackgroundAppearance::Transparent);
+    }
+    let all = gpui::Tiling { top: true, bottom: true, left: true, right: true };
+    Some(if window.is_maximized() || window.is_fullscreen() { all } else { tiling })
+}
+
+/// The window's edges, to resize it by.
+fn resize_edges(free: gpui::Tiling) -> impl IntoElement {
+    use gpui::{point, size, Bounds, CursorStyle, HitboxBehavior, ResizeEdge as E};
+    let parts = move |w: gpui::Pixels, h: gpui::Pixels| {
+        let (e, c) = (px(EDGE), px(EDGE_CORNER));
+        let at = |x, y, w, h| Bounds { origin: point(x, y), size: size(w, h) };
+        // Corners first: they lie over the edges.
+        [
+            (at(px(0.), px(0.), c, e), E::TopLeft, free.top || free.left),
+            (at(px(0.), px(0.), e, c), E::TopLeft, free.top || free.left),
+            (at(w - c, px(0.), c, e), E::TopRight, free.top || free.right),
+            (at(w - e, px(0.), e, c), E::TopRight, free.top || free.right),
+            (at(px(0.), h - e, c, e), E::BottomLeft, free.bottom || free.left),
+            (at(px(0.), h - c, e, c), E::BottomLeft, free.bottom || free.left),
+            (at(w - c, h - e, c, e), E::BottomRight, free.bottom || free.right),
+            (at(w - e, h - c, e, c), E::BottomRight, free.bottom || free.right),
+            (at(c, px(0.), w - c * 2., e), E::Top, free.top),
+            (at(c, h - e, w - c * 2., e), E::Bottom, free.bottom),
+            (at(px(0.), c, e, h - c * 2.), E::Left, free.left),
+            (at(w - e, c, e, h - c * 2.), E::Right, free.right),
+        ]
+        .into_iter()
+        .filter(|p| !p.2)
+        .map(|p| (p.0, p.1))
+    };
+    gpui::canvas(
+        move |_, window, _| {
+            let v = window.viewport_size();
+            parts(v.width, v.height).map(|(b, e)| (window.insert_hitbox(b, HitboxBehavior::Normal), e)).collect::<Vec<_>>()
+        },
+        move |_, boxes, window, _| {
+            for (b, e) in &boxes {
+                let cursor = match e {
+                    E::Top | E::Bottom => CursorStyle::ResizeUpDown,
+                    E::Left | E::Right => CursorStyle::ResizeLeftRight,
+                    E::TopLeft | E::BottomRight => CursorStyle::ResizeUpLeftDownRight,
+                    E::TopRight | E::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+                };
+                window.set_cursor_style(cursor, b);
+            }
+            window.on_mouse_event(move |ev: &gpui::MouseDownEvent, phase, window, cx| {
+                if phase != gpui::DispatchPhase::Capture || ev.button != MouseButton::Left {
+                    return;
+                }
+                if let Some((_, e)) = boxes.iter().find(|(b, _)| b.bounds.contains(&ev.position)) {
+                    cx.stop_propagation();
+                    window.start_window_resize(*e);
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
 }
 
 /// The column right of the sidebar: reaches the window's top and bottom edges.
@@ -30,9 +121,10 @@ pub fn main_column() -> Div {
 
 /// Close, minimise, zoom: macOS's traffic lights (Linux, macOS). On Windows the window's
 /// controls are Windows' own caption buttons at the toolbar's end ([`caption_buttons`]), so
-/// this is empty there.
+/// this is empty there, as it is where the desktop puts its own title bar on the window (X11).
 pub fn traffic_lights(window: &Window) -> Div {
-    if cfg!(target_os = "windows") {
+    let titled = cfg!(target_os = "linux") && matches!(window.window_decorations(), gpui::Decorations::Server);
+    if cfg!(target_os = "windows") || titled {
         return div();
     }
     let active = window.is_window_active();

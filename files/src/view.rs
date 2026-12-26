@@ -402,7 +402,7 @@ impl Render for Files {
                 ViewMode::List => self.list_view(cx),
             }
         };
-        chrome::window_root()
+        chrome::window_root(window)
             .key_context("Files")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_open))
