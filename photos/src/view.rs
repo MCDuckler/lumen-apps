@@ -69,45 +69,7 @@ impl Photos {
             let row = self.layout.rows[ri].clone();
             match row.kind {
                 RowKind::Header(si) => {
-                    let s = &self.layout.sections[si];
-                    let months = self.tile < crate::MONTH_SECTIONS_BELOW;
-                    let sorted = crate::browse::section_title(&s.key);
-                    let title = if let Some(t) = sorted.clone() {
-                        t
-                    } else if s.key.starts_with("imp:") {
-                        self.import_title(&s.key)
-                    } else if s.key.starts_with("dup:") {
-                        format!("{} copies", s.len)
-                    } else if months {
-                        library::month_title(&s.key)
-                    } else {
-                        library::day_title(&s.key, today)
-                    };
-                    let place = if sorted.is_some() || s.key.starts_with("imp:") || s.key.starts_with("dup:") { None } else { self.section_place(s.start, s.len) };
-                    let facts = match place {
-                        Some(p) => format!("{} · {}", p, group_photos(self.frames_in(s.start..s.start + s.len))),
-                        None => group_photos(self.frames_in(s.start..s.start + s.len)),
-                    };
-                    let check = (self.level == Level::All && sorted.is_none()).then(|| self.section_check(si, cx));
-                    children.push(
-                        div()
-                            .id(("hdr", si))
-                            .group("hdr")
-                            .absolute()
-                            .left(px(16.))
-                            .right(px(16.))
-                            .top(px(row.y))
-                            .h(px(row.h))
-                            .flex()
-                            .items_end()
-                            .gap(px(8.))
-                            .pb(px(8.))
-                            .child(div().flex_none().text_size(px(if months { 15. } else { 17. })).font_weight(gpui::FontWeight::BOLD).child(title))
-                            .child(div().min_w_0().truncate().text_size(px(12.)).text_color(rgb(pal().text_dim)).pb(px(1.)).child(facts))
-                            .child(div().flex_1())
-                            .children(check)
-                            .into_any_element(),
-                    );
+                    children.push(self.header_row(si, today, cx).id(("hdr", si)).left(px(0.)).top(px(row.y)).h(px(row.h)).into_any_element());
                 }
                 RowKind::Tiles { first, xs, ws } => {
                     for (j, (x, w)) in xs.iter().zip(&ws).enumerate() {
@@ -123,6 +85,7 @@ impl Photos {
             }
         }
         self.drawn = drawn;
+        self.drawn_at = top;
         if self.tiles_waiting || self.thumbs.pending_visible() {
             // the tiles' loading badges spin (and appear once their 400 ms pass), at a
             // gentle frame rate: a thumbnail rebuild can last hours
@@ -197,9 +160,78 @@ impl Photos {
             )
             .child(measure)
             .when(!viewing, |d| d.child(self.sweep_handlers(cx)))
+            .when(!viewing, |d| d.children(self.rail_el(vh, cx)))
             .children(self.selection_bar(cx))
             .when(!viewing && self.org.sheet.is_none(), |d| d.child(zoomer).child(lumen_ui::scroll::smooth(self.scroll.clone(), "photos-grid")))
             .into_any_element()
+    }
+
+    /// A section's title, facts and Select, as wide as the photos.
+    fn header_row(&self, si: usize, today: chrono::NaiveDate, cx: &mut Context<Self>) -> gpui::Div {
+        let s = &self.layout.sections[si];
+        let months = self.tile < crate::MONTH_SECTIONS_BELOW;
+        let sorted = crate::browse::section_title(&s.key);
+        let title = if let Some(t) = sorted.clone() {
+            t
+        } else if s.key.starts_with("imp:") {
+            self.import_title(&s.key)
+        } else if s.key.starts_with("dup:") {
+            format!("{} copies", s.len)
+        } else if months {
+            library::month_title(&s.key)
+        } else {
+            library::day_title(&s.key, today)
+        };
+        let place = if sorted.is_some() || s.key.starts_with("imp:") || s.key.starts_with("dup:") { None } else { self.section_place(s.start, s.len) };
+        let facts = match place {
+            Some(p) => format!("{} · {}", p, group_photos(self.frames_in(s.start..s.start + s.len))),
+            None => group_photos(self.frames_in(s.start..s.start + s.len)),
+        };
+        let check = (self.level == Level::All && sorted.is_none()).then(|| self.section_check(si, cx));
+        div()
+            .group("hdr")
+            .absolute()
+            .left_0()
+            .right(px(if self.rail.is_some() { crate::rail::RAIL_W } else { 0. }))
+            .px(px(16.))
+            .flex()
+            .items_end()
+            .gap(px(8.))
+            .pb(px(8.))
+            .child(div().flex_none().text_size(px(if months { 15. } else { 17. })).font_weight(gpui::FontWeight::BOLD).child(title))
+            .child(div().min_w_0().truncate().text_size(px(12.)).text_color(rgb(pal().text_dim)).pb(px(1.)).child(facts))
+            .child(div().flex_1())
+            .children(check)
+    }
+
+    /// The section under the toolbar (its header scrolled away), and the next one with how
+    /// far its header still is from the top, when it is pushing the first one out.
+    fn pinned(&self) -> Option<(usize, Option<(usize, f32)>)> {
+        if self.level != Level::All || self.viewer.is_some() || self.compare.is_some() || self.in_albums() || self.board_active() || self.view.is_empty() {
+            return None;
+        }
+        // a header resting at the very top counts as pinned (rounding)
+        let top = self.scroll_y() + self.edge_h() + 0.5;
+        let header = |r: &crate::layout::Row| if let RowKind::Header(si) = r.kind { Some((si, r.y - top)) } else { None };
+        let rows = &self.layout.rows;
+        let i = rows.partition_point(|r| r.y <= top);
+        let (si, _) = rows[..i].iter().rev().find_map(header)?;
+        let next = rows[i..].iter().take_while(|r| r.y < top + crate::HEADER_H).find_map(header);
+        Some((si, next))
+    }
+
+    /// Height of the pinned date (0: the grid shows its own).
+    pub fn pinned_h(&self) -> f32 {
+        if self.pinned().is_some() { crate::HEADER_H } else { 0.0 }
+    }
+
+    fn pinned_el(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (si, next) = self.pinned()?;
+        let today = chrono::Local::now().date_naive();
+        let row = |t: &Self, si: usize, y: f32, cx: &mut Context<Self>| t.header_row(si, today, cx).id(("pin", si)).top(px(y)).h(px(crate::HEADER_H));
+        let now = row(self, si, next.map_or(0.0, |(_, y)| y - crate::HEADER_H), cx);
+        let next = next.map(|(si, y)| row(self, si, y, cx));
+        Some(div().id("pinned").relative().h(px(crate::HEADER_H)).overflow_hidden().occlude().child(now).children(next).into_any_element())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -804,6 +836,7 @@ impl Render for Photos {
                                 chrome::scroll_edge()
                                     .child(self.toolbar(window, cx))
                                     .children(self.chips_el(cx))
+                                    .children(self.pinned_el(cx))
                                     .children(self.notice_el(cx))
                                     .child(chrome::scroll_edge_fade()),
                             )

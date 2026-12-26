@@ -42,14 +42,19 @@ impl Photos {
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                 ),
             )
-            .when(self.came_from_albums(), |d| {
-                d.child(
-                    capsule("albums-back").child(
-                        capsule_button("albums-back-btn", "go-previous", true, false)
-                            .tooltip(tip("All Albums (Alt+←)"))
+            .child({
+                let (back, forward) = self.can_go();
+                capsule("history")
+                    .child(
+                        capsule_button("back-btn", "go-previous", back, false)
+                            .tooltip(tip(commands::tip_text(&crate::GoBack)))
                             .on_click(cx.listener(|_, _, w, cx| w.dispatch_action(Box::new(crate::GoBack), cx))),
-                    ),
-                )
+                    )
+                    .child(
+                        capsule_button("forward-btn", "go-next", forward, false)
+                            .tooltip(tip(commands::tip_text(&crate::GoForward)))
+                            .on_click(cx.listener(|_, _, w, cx| w.dispatch_action(Box::new(crate::GoForward), cx))),
+                    )
             })
             .child(
                 div()

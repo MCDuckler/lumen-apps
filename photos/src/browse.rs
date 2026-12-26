@@ -40,14 +40,15 @@ impl Sort {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Kind {
     Photos,
     Videos,
     Raw,
 }
 
-#[derive(Clone, Default, PartialEq, Debug)]
+#[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Filter {
     /// Only ★N and up (0: off).
     pub min_rating: i32,
@@ -61,6 +62,7 @@ pub struct Filter {
     /// "*any" = any film, "*none" = no film, else a stock.
     pub film: Option<String>,
     /// Photos taken around the same time or place as one photo.
+    #[serde(skip)]
     pub similar: Option<Similar>,
 }
 
@@ -307,6 +309,9 @@ impl Photos {
         // other orders mix days and months: show every photo
         if !s.by_date() && self.level != crate::Level::All {
             self.level = crate::Level::All;
+        }
+        if !s.by_date() {
+            self.scroll.set_offset(gpui::point(px(0.), px(0.)));
         }
         self.view_dirty = true;
         self.remember();

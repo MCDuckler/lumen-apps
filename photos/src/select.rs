@@ -137,7 +137,7 @@ impl Photos {
                     e.update(cx, |t, cx| {
                         let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                         let vp = t.viewport.get();
-                        if !t.sweeping_allowed() || y < vp.y + lumen_ui::theme::TOOLBAR_H + t.chips_h() || t.sweep.is_some() {
+                        if !t.sweeping_allowed() || y < vp.y + t.edge_h() + t.pinned_h() || t.sweep.is_some() {
                             return;
                         }
                         let c = t.content_pt(x, y);

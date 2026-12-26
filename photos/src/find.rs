@@ -33,6 +33,7 @@ impl Photos {
             self.close_viewer(cx);
         }
         if self.find.field.is_none() {
+            self.search_starts();
             let hint = if self.in_albums() { "Search albums" } else { "Search: places, 2026, ★4, a7 iii, keyword…" };
             let input = cx.new(|cx| TextInput::new("", hint, cx).search());
             let sub = cx.subscribe(&input, |this, input, ev: &InputEvent, cx| match ev {
@@ -71,6 +72,7 @@ impl Photos {
     pub fn close_search(&mut self, cx: &mut Context<Self>) {
         if self.find.field.take().is_some() || !self.find.tokens.is_empty() {
             self.find.tokens.clear();
+            self.search_ends();
             self.view_dirty = true;
             self.org.focus_next = Some(self.focus.clone());
             cx.notify();

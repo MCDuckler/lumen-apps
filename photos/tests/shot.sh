@@ -5,8 +5,8 @@
 # Screen 1920x1200; the window sits at about x 370–1550, y 175–935.
 set -euo pipefail
 O=${1:?usage: shot.sh OUTDIR --shot …}; shift
-mkdir -p "$O/cfg" "$O/cache"
-exec timeout 120 systemd-run --user --scope -q -p MemoryMax=3G env XDG_CONFIG_HOME="$O/cfg" XDG_CACHE_HOME="$O/cache" \
+mkdir -p "$O/cfg" "$O/cache" "$O/state"
+exec timeout 120 systemd-run --user --scope -q -p MemoryMax=3G env XDG_CONFIG_HOME="$O/cfg" XDG_CACHE_HOME="$O/cache" XDG_STATE_HOME="$O/state" \
   P3K_URL=${P3K_URL:-http://127.0.0.1:8790} \
   "$HOME/IdeaProjects/lumen/target/release/lumen-comp" --backend headless --shell \
   --spawn "$HOME/IdeaProjects/lumen-apps/target/release/lumen-photos" "$@"

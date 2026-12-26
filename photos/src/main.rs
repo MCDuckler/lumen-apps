@@ -23,6 +23,8 @@ mod crop;
 mod dates;
 mod editor;
 mod layout;
+mod places;
+mod rail;
 mod library;
 mod looks;
 mod organize;
@@ -63,11 +65,14 @@ pub const MIN_TILE: f32 = 44.;
 pub const MAX_TILE: f32 = 520.;
 /// Below this, sections are months instead of days (and the headers smaller).
 pub const MONTH_SECTIONS_BELOW: f32 = 90.;
+/// A day's header, and the pinned one under the toolbar.
+pub const HEADER_H: f32 = 44.;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Level {
     Years,
     Months,
+    #[default]
     All,
 }
 
@@ -92,6 +97,13 @@ pub struct Card {
     pub first: usize,
 }
 
+impl Card {
+    /// The library index of the section's first photo.
+    pub fn item_first(&self, view: &[usize]) -> Option<usize> {
+        view.get(self.first).copied()
+    }
+}
+
 enum Msg {
     Thumb(thumbs::Done),
     Event(api::Event),
@@ -113,7 +125,7 @@ pub struct Photos {
     pub cards: Vec<Card>,
     view_dirty: bool,
     pub layout: Layout,
-    layout_key: Option<(i32, i32, Arrange, Level, u64)>,
+    layout_key: Option<(i32, i32, i32, Arrange, Level, u64)>,
     view_gen: u64,
     pub scroll: ScrollHandle,
     /// The grid's viewport (window coords) at the last paint.
@@ -126,10 +138,22 @@ pub struct Photos {
     pub focus: FocusHandle,
     /// Tile rects drawn last frame (viewport coords) and an animation from them.
     pub drawn: HashMap<String, Rect>,
+    /// The scroll position of that frame.
+    pub drawn_at: f32,
     pub anim_from: HashMap<String, Rect>,
     pub anim_t0: Option<Instant>,
     /// Scroll to keep a position put after the next layout: (pos, frac x, frac y, pointer y in viewport).
     pending_anchor: Option<(usize, f32, f32, f32)>,
+    /// Where every place was left, and the photo to go to once it is laid out.
+    places: places::Places,
+    pending_place: Option<places::Anchor>,
+    /// The photo Years/Months was opened from, and the scroll position it opened at.
+    level_from: Option<(Option<places::Anchor>, f32)>,
+    before_search: Option<places::BeforeSearch>,
+    /// The time rail (when the view has one), the pointer on it, and a drag along it.
+    pub rail: Option<rail::Rail>,
+    pub rail_hover: Option<f32>,
+    pub rail_drag: Option<f32>,
     /// When the level last changed (fade-in).
     pub level_t0: Instant,
     /// Memory cards that are in: (id, name, new photos once counted).
@@ -214,12 +238,14 @@ impl Photos {
         let ttx = tx.clone();
         let thumbs = thumbs::Thumbs::new(192, move |d| ttx.unbounded_send(Msg::Thumb(d)).is_ok());
         let cached = Library::load_cache(api::base());
+        let places = places::Places::load(api::base());
+        let (scope, place) = (places.last(), places.get(places.last()));
         let mut p = Photos {
             status: if cached.is_some() { Status::Ready } else { Status::Starting },
             lib: cached.unwrap_or_default(),
-            scope: Scope::Library,
+            scope,
             source: saved.source,
-            level: Level::All,
+            level: if saved.sort.by_date() { place.level } else { Level::All },
             arrange: saved.arrange,
             tile: saved.tile,
             view: Vec::new(),
@@ -236,9 +262,17 @@ impl Photos {
             thumbs,
             focus: cx.focus_handle(),
             drawn: HashMap::new(),
+            drawn_at: 0.0,
             anim_from: HashMap::new(),
             anim_t0: None,
             pending_anchor: None,
+            pending_place: place.at,
+            places,
+            level_from: None,
+            before_search: None,
+            rail: None,
+            rail_hover: None,
+            rail_drag: None,
             level_t0: Instant::now() - Duration::from_secs(1),
             sd_cards: Vec::new(),
             card_pics: Default::default(),
@@ -264,7 +298,7 @@ impl Photos {
             find: Default::default(),
             group_keys: None,
             sort: saved.sort,
-            filter: browse::Filter::default(),
+            filter: place.filter,
             unfiltered: Vec::new(),
             stacks: stacks::Stacks::default(),
             stack_bursts: saved.stacks,
@@ -354,6 +388,7 @@ impl Photos {
             // Catch up from the change log when the cached copy is close; else fetch all.
             let mut caught_up = false;
             let id = ex.spawn(async { api::library_id() }).await;
+            let _ = this.update(cx, |t, cx| t.check_places(id, cx));
             if have && id == copy_of {
                 if let Ok(rows) = ex.spawn(async move { api::changes_since(head) }).await {
                     if rows.len() < 20_000 {
@@ -407,6 +442,12 @@ impl Photos {
                 }
             }
             let since = this.update(cx, |t, cx| {
+                // opened on a folder that is gone since
+                if let Scope::Folder(k) = t.scope {
+                    if t.folder_path(k).is_none() {
+                        t.set_scope(Scope::Library, cx);
+                    }
+                }
                 t.load_albums(cx);
                 t.load_boards(cx);
                 t.load_galleries(cx);
@@ -471,6 +512,8 @@ impl Photos {
                     t.save_due = None;
                     settings::save(&t.settings());
                 }
+                t.keep_place();
+                t.places.save();
                 if t.cache_dirty && matches!(t.status, Status::Ready) {
                     t.cache_dirty = false;
                     return Some((t.lib.items.clone(), t.lib.head, t.lib.id));
@@ -618,6 +661,11 @@ impl Photos {
             return;
         }
         self.view_dirty = false;
+        let manual = matches!(self.scope, Scope::Album(a) if self.album(a).and_then(|x| x.order_mode.as_deref()) == Some("manual"));
+        // photos came or went, or a filter changed: the grid stays at the photo it shows
+        if self.pending_place.is_none() && self.pending_anchor.is_none() && self.level == Level::All && self.sort.by_date() && self.group_keys.is_none() && !manual && !self.view.is_empty() {
+            self.pending_place = self.top_photo();
+        }
         self.group_keys = None;
         self.albums.facts.clear();
         // the board shows: its photos in reading order are what the viewer walks through
@@ -635,7 +683,6 @@ impl Photos {
             self.sync_viewer();
             return;
         }
-        let manual = matches!(self.scope, Scope::Album(a) if self.album(a).and_then(|x| x.order_mode.as_deref()) == Some("manual"));
         self.view = match self.scope {
             Scope::Album(id) => self.org.members.get(&id).map(|m| self.lib.view_members(self.scope, m, manual, self.source)).unwrap_or_default(),
             Scope::Board(_) | Scope::Albums => Vec::new(),
@@ -730,19 +777,20 @@ impl Photos {
     pub fn ensure_layout(&mut self, width: f32, height: f32) {
         let _s = crate::perf::span("layout");
         self.refresh_view();
-        let key = (width.round() as i32, (self.tile * 4.0).round() as i32, self.arrange, self.level, self.view_gen);
+        let key = (width.round() as i32, height.round() as i32, (self.tile * 4.0).round() as i32, self.arrange, self.level, self.view_gen);
         if self.layout_key == Some(key) {
             return;
         }
         self.layout_key = Some(key);
+        self.rail = None;
         let base = layout::Params {
             width,
             tile: self.tile,
             tile_aspect: 1.0,
             gap: 2.0,
             pad: 14.0,
-            header_h: 44.0,
-            top: lumen_ui::theme::TOOLBAR_H + 4.0 + self.chips_h(),
+            header_h: HEADER_H,
+            top: self.edge_h() + 4.0,
             bottom: 24.0,
         };
         self.layout = match self.level {
@@ -761,8 +809,18 @@ impl Photos {
                     }
                     }))
                 };
-                let p = layout::Params { header_h: if months { 40.0 } else { 44.0 }, ..base };
-                layout::build(&aspects, secs, self.arrange, p)
+                let p = layout::Params { ..base };
+                // the time rail takes its strip when the place is long and in date order
+                let months = if self.sort.by_date() && self.group_keys.is_none() { rail::months(self.view.iter().map(|&i| self.lib.items[i].month_key())) } else { None };
+                let l = layout::build(&aspects, secs.clone(), self.arrange, layout::Params { width: width - if months.is_some() { rail::RAIL_W } else { 0.0 }, ..p });
+                match months {
+                    Some(m) if l.height > 2.0 * height => {
+                        self.rail = Some(rail::Rail::new(m, &l, self.rail_box(height).1));
+                        l
+                    }
+                    Some(_) => layout::build(&aspects, secs, self.arrange, p),
+                    None => l,
+                }
             }
             Level::Months | Level::Years => {
                 let years = self.level == Level::Years;
@@ -779,13 +837,12 @@ impl Photos {
                 layout::build(&vec![1.0; n], one, Arrange::Square, p)
             }
         };
-        if let Some((pos, fx, fy, py)) = self.pending_anchor.take() {
-            if let Some(r) = self.layout.rect(pos) {
-                let off = (r.y + fy * r.h - py).clamp(0.0, (self.layout.height - height).max(0.0));
-                let _ = fx;
-                self.scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-off)));
-            }
-        }
+        self.settle_place(height);
+    }
+
+    /// What covers the grid's top: the toolbar and the filter chips.
+    pub fn edge_h(&self) -> f32 {
+        lumen_ui::theme::TOOLBAR_H + self.chips_h()
     }
 
     pub fn scroll_y(&self) -> f32 {
@@ -869,7 +926,7 @@ impl Photos {
         if level == self.level {
             return;
         }
-        self.level = level;
+        self.move_level(level);
         self.viewer = None;
         if level == Level::All && self.tile <= MIN_TILE + 1.0 {
             self.tile = 64.0;
@@ -880,7 +937,6 @@ impl Photos {
         self.anim_from.clear();
         self.anim_t0 = None;
         self.cursor = None;
-        self.scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
         cx.notify();
     }
 
@@ -922,6 +978,7 @@ impl Photos {
 
     /// Shows `s` without touching the back/forward history.
     fn go_to(&mut self, s: Scope, cx: &mut Context<Self>) {
+        self.keep_place();
         if self.board_open() {
             self.close_board(cx);
         }
@@ -945,10 +1002,11 @@ impl Photos {
         self.cursor = None;
         self.view_dirty = true;
         self.confirm_trash = None;
-        if self.level != Level::All {
-            self.level = Level::All;
+        let mut p = self.places.get(s);
+        if self.search_moves(&p) {
+            p = places::Place { filter: p.filter, ..Default::default() };
         }
-        self.scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
+        self.show_place(p);
         cx.notify();
     }
 
@@ -1050,11 +1108,11 @@ impl Photos {
         let Some(r) = self.layout.rect(pos) else { return };
         let vp = self.viewport.get();
         let top = self.scroll_y();
-        let head = lumen_ui::theme::TOOLBAR_H + 8.0 + self.chips_h();
+        let head = self.edge_h() + HEADER_H;
         // the floating selection bar covers the bottom
         let foot = if self.bar_shown() { 64.0 } else { 0.0 };
         let off = if r.y - head < top {
-            r.y - head - 40.0
+            r.y - head - 8.0
         } else if r.y + r.h > top + vp.h - foot {
             r.y + r.h - vp.h + foot + 12.0
         } else {
@@ -1768,15 +1826,17 @@ impl Photos {
     fn on_albums_by_size(&mut self, _: &AlbumsBySize, _: &mut Window, cx: &mut Context<Self>) {
         self.set_album_sort(albums::AlbumSort::Size, cx)
     }
-    /// The album's back button: to the page it was opened from.
-    pub fn came_from_albums(&self) -> bool {
-        matches!(self.scope, Scope::Album(_)) && self.back.last() == Some(&Scope::Albums)
+    /// Whether Back and Forward have somewhere to go.
+    pub fn can_go(&self) -> (bool, bool) {
+        (!self.back.is_empty(), !self.forward.is_empty())
     }
     fn on_new_board(&mut self, _: &NewBoard, _: &mut Window, cx: &mut Context<Self>) {
         self.new_board(cx)
     }
     fn on_close(&mut self, _: &Close, window: &mut Window, _: &mut Context<Self>) {
         settings::save(&self.settings());
+        self.keep_place();
+        self.places.save();
         window.remove_window();
     }
 }
