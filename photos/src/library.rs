@@ -148,6 +148,8 @@ pub enum Scope {
     Duplicates,
     /// The last import batches (card or upload), one section each.
     Imported,
+    /// Photos without a rating yet.
+    ToSort,
     /// Every album, as covers (`albums.rs`); holds no photos itself.
     Albums,
     /// A Photoshopper album (can feed a published gallery).
@@ -183,6 +185,7 @@ impl Scope {
             Scope::Deleted => "Recently Deleted",
             Scope::Duplicates => "Duplicates",
             Scope::Imported => "Recently Imported",
+            Scope::ToSort => "To Sort",
             Scope::Albums => "Albums",
             Scope::Album(_) => "Album",
             Scope::Folder(_) => "Folder",
@@ -202,6 +205,7 @@ impl Scope {
             Scope::Deleted => "user-trash",
             Scope::Duplicates => "edit-copy",
             Scope::Imported => "folder-download",
+            Scope::ToSort => "view-list",
             Scope::Albums => "view-grid",
             Scope::Album(_) => "folder-pictures",
             Scope::Folder(_) => "folder",
@@ -259,6 +263,7 @@ impl Scope {
         match self {
             Scope::Library => true,
             Scope::Favorites => it.favorite,
+            Scope::ToSort => it.rating == 0,
             Scope::Videos => it.kind == "video",
             Scope::Screenshots => it.kind == "screenshot",
             Scope::Raw => it.kind == "raw",

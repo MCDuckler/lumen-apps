@@ -121,6 +121,7 @@ pub static COMMANDS: &[Cmd] = &[
     cmd!(GalleryQr, "Show QR Code…", "Album", []),
     cmd!(Unpublish, "Take Gallery Offline…", "Album", []),
     // Go
+    cmd!(GoTo, "Go To…", "Go", ["ctrl-p"]),
     cmd!(ShowAlbums, "All Albums", "Go", ["ctrl-5"]),
     cmd!(GoBack, "Back", "Go", ["alt-left"]),
     cmd!(GoForward, "Forward", "Go", ["alt-right"]),
@@ -153,6 +154,8 @@ pub fn bind_keys(cx: &mut App) {
     }
     out.push(KeyBinding::new("enter", SheetConfirm, Some("PhotosSheet")));
     out.push(KeyBinding::new("escape", SheetCancel, Some("PhotosSheet")));
+    // also while a field has the keyboard, and again to close it
+    out.push(KeyBinding::new("ctrl-p", GoTo, Some("PhotosSheet")));
     cx.bind_keys(out);
 }
 

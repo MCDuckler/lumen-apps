@@ -107,6 +107,8 @@ pub enum Sheet {
     ConfirmDelete { album: i64 },
     /// Add to Album.
     Picker(crate::picker::Picker),
+    /// Go To (Ctrl+P).
+    GoTo(crate::goto::Palette),
     Export { ids: Vec<String> },
     Publish { album: i64, input: Entity<TextInput>, _sub: Subscription },
     Unpublish { gallery: i64 },
@@ -138,6 +140,15 @@ pub struct Organize {
     pub dups: Option<Vec<Vec<String>>>,
     /// Albums photos were last added to, newest first.
     pub recent: Vec<i64>,
+    /// Albums used last (opened or added to), newest first.
+    pub used: Vec<i64>,
+    /// The sidebar's Recent Albums in the order they show: it only changes for an album that
+    /// is not among them, so rows don't move under the pointer.
+    pub side: Vec<i64>,
+    /// A command picked in Go To: runs once the window has the keyboard again.
+    pub run_next: Option<Box<dyn gpui::Action>>,
+    /// Text Go To hands on to the photo search.
+    pub search_next: Option<String>,
     pub undo: Vec<Op>,
     pub redo: Vec<Op>,
     pub toast: Option<Toast>,
@@ -177,6 +188,7 @@ impl Photos {
                 Ok(a) => {
                     t.org.albums = a;
                     t.albums.loaded = true;
+                    t.refresh_goto(cx);
                     // the menus tick the albums a photo is in; the Albums page shows dates
                     t.load_all_members(cx);
                     if let Scope::Album(id) = t.scope {
@@ -804,6 +816,7 @@ impl Photos {
                 .detach();
             }
             Sheet::Picker(p) => self.finish_picker(p, cx),
+            Sheet::GoTo(p) => self.finish_goto(p, cx),
         }
         cx.notify();
     }
@@ -1070,6 +1083,7 @@ impl Photos {
                 };
                 (format!("Delete “{name}”?"), div().text_size(px(13.)).text_color(rgb(pal().text_dim)).child(text).into_any_element(), "Delete", true)
             }
+            Sheet::GoTo(p) => return Some(self.goto_el(p, window, cx)),
             Sheet::Picker(p) => {
                 let n = p.ids.len();
                 let (body, ok) = self.picker_body(p, cx);

@@ -69,6 +69,14 @@ impl Photos {
         cx.notify();
     }
 
+    /// Opens the search with `text` in it.
+    pub fn search_for(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_search(window, cx);
+        if let Some((f, _)) = &self.find.field {
+            f.clone().update(cx, |f, cx| f.set_text(text.to_string(), cx));
+        }
+    }
+
     pub fn close_search(&mut self, cx: &mut Context<Self>) {
         if self.find.field.take().is_some() || !self.find.tokens.is_empty() {
             self.find.tokens.clear();

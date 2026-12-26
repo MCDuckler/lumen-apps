@@ -168,6 +168,8 @@ pub struct TextInput {
     caret_on: bool,
     blink_task: Option<Task<()>>,
     bare: bool,
+    /// Larger text: the one field of a palette.
+    large: bool,
     /// A clear button while there is text.
     search: bool,
     /// Tab goes from and to this field.
@@ -210,6 +212,7 @@ impl TextInput {
             caret_on: true,
             blink_task: None,
             bare: false,
+            large: false,
             search: false,
             tab: false,
             secret: false,
@@ -220,6 +223,12 @@ impl TextInput {
     /// No box of its own: for a field that sits in a capsule (the toolbar search).
     pub fn bare(mut self) -> Self {
         self.bare = true;
+        self
+    }
+
+    /// Larger text, for the one field a palette is about.
+    pub fn large(mut self) -> Self {
+        self.large = true;
         self
     }
 
@@ -1110,7 +1119,7 @@ impl Render for TextInput {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_middle_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_down))
-            .h(px(22.))
+            .h(px(if self.large { 28. } else { 22. }))
             .items_center()
             .when(!self.bare, |d| {
                 d.px(px(6.))
@@ -1123,8 +1132,8 @@ impl Render for TextInput {
                         d.shadow(vec![BoxShadow::new(px(0.), px(0.), soft).spread_radius(px(2.5))])
                     })
             })
-            .text_size(px(13.))
-            .line_height(px(18.))
+            .text_size(px(if self.large { 18. } else { 13. }))
+            .line_height(px(if self.large { 24. } else { 18. }))
             .text_color(rgb(pal().text))
             .child(div().flex_1().min_w_0().child(TextElement { input: cx.entity() }))
             .children(button.map(|name| {

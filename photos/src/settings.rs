@@ -11,8 +11,10 @@ pub struct Settings {
     /// Star ratings drawn on grid tiles (else only on hover).
     pub ratings: bool,
     pub sidebar: bool,
-    /// Sidebar sections folded shut ("Albums", "Galleries", …).
+    /// Sidebar sections folded shut ("Pinned", "Recent Albums", …).
     pub folded: Vec<String>,
+    /// Sidebar rows that hold a list, folded open ("Folders", "Boards", …).
+    pub opened: Vec<String>,
     pub sort: Sort,
     /// Fold bursts into stacks.
     pub stacks: bool,
@@ -23,6 +25,8 @@ pub struct Settings {
     pub albums_card: f32,
     /// Albums photos were last added to, newest first.
     pub recent_albums: Vec<i64>,
+    /// Albums used last (opened or added to), newest first: the sidebar's Recent Albums.
+    pub used_albums: Vec<i64>,
     /// Import from a card: files of a RAW + JPEG pair, tile width.
     pub import_format: Format,
     pub import_tile: f32,
@@ -30,7 +34,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { size: (1180., 760.), arrange: Arrange::Square, tile: 150., source: Source::All, ratings: false, sidebar: true, folded: Vec::new(), sort: Sort::Newest, stacks: true, frame: Default::default(), albums_sort: AlbumSort::Recent, albums_card: albums::DEFAULT_CARD, recent_albums: Vec::new(), import_format: Format::Raw, import_tile: 170. }
+        Settings { size: (1180., 760.), arrange: Arrange::Square, tile: 150., source: Source::All, ratings: false, sidebar: true, folded: Vec::new(), opened: Vec::new(), sort: Sort::Newest, stacks: true, frame: Default::default(), albums_sort: AlbumSort::Recent, albums_card: albums::DEFAULT_CARD, recent_albums: Vec::new(), used_albums: Vec::new(), import_format: Format::Raw, import_tile: 170. }
     }
 }
 
@@ -64,6 +68,8 @@ pub fn parse(text: &str) -> Settings {
             ("recent_albums", v) => s.recent_albums = v.split(',').filter_map(|x| x.trim().parse().ok()).collect(),
             ("import_format", v) => s.import_format = Format::parse(v),
             ("import_tile", v) => s.import_tile = v.parse::<f32>().unwrap_or(170.).clamp(card::MIN_TILE, card::MAX_TILE),
+            ("used_albums", v) => s.used_albums = v.split(',').filter_map(|x| x.trim().parse().ok()).collect(),
+            ("opened", v) => s.opened = v.split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect(),
             ("folded", v) => s.folded = v.split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect(),
             _ => {}
         }
@@ -73,7 +79,7 @@ pub fn parse(text: &str) -> Settings {
 
 pub fn format(s: &Settings) -> String {
     format!(
-        "size={}x{}\narrange={}\ntile={:.0}\nsource={}\nratings={}\nsidebar={}\nfolded={}\nsort={}\nstacks={}\nframe={}\nalbums_order={}\nalbums_card={:.0}\nrecent_albums={}\nimport_format={}\nimport_tile={:.0}\n",
+        "size={}x{}\narrange={}\ntile={:.0}\nsource={}\nratings={}\nsidebar={}\nfolded={}\nopened={}\nsort={}\nstacks={}\nframe={}\nalbums_order={}\nalbums_card={:.0}\nrecent_albums={}\nused_albums={}\nimport_format={}\nimport_tile={:.0}\n",
         s.size.0.round(),
         s.size.1.round(),
         match s.arrange {
@@ -89,12 +95,14 @@ pub fn format(s: &Settings) -> String {
         s.ratings as u8,
         s.sidebar as u8,
         s.folded.join(","),
+        s.opened.join(","),
         format!("{:?}", s.sort).to_lowercase(),
         s.stacks as u8,
         s.frame.key(),
         s.albums_sort.key(),
         s.albums_card,
         s.recent_albums.iter().map(i64::to_string).collect::<Vec<_>>().join(","),
+        s.used_albums.iter().map(i64::to_string).collect::<Vec<_>>().join(","),
         s.import_format.key(),
         s.import_tile,
     )
@@ -117,7 +125,7 @@ mod tests {
     use super::*;
     #[test]
     fn round_trip() {
-        let s = Settings { size: (1400., 900.), arrange: Arrange::Justified, tile: 220., source: Source::Pictures, ratings: true, sidebar: false, folded: vec!["Albums".into(), "Galleries".into()], sort: Sort::Rating, stacks: false, frame: crate::frames::Frame::Darkroom, albums_sort: AlbumSort::Size, albums_card: 260., recent_albums: vec![7, 3], import_format: Format::Both, import_tile: 210. };
+        let s = Settings { size: (1400., 900.), arrange: Arrange::Justified, tile: 220., source: Source::Pictures, ratings: true, sidebar: false, folded: vec!["Pinned".into(), "Recent Albums".into()], opened: vec!["Folders".into()], sort: Sort::Rating, stacks: false, frame: crate::frames::Frame::Darkroom, albums_sort: AlbumSort::Size, albums_card: 260., recent_albums: vec![7, 3], used_albums: vec![9, 7], import_format: Format::Both, import_tile: 210. };
         assert_eq!(parse(&format(&s)), s);
         assert_eq!(parse("tile=99999\nsize=10x10"), Settings { tile: crate::MAX_TILE, size: (560., 380.), ..Default::default() });
     }

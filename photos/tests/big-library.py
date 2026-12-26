@@ -89,11 +89,17 @@ try:
         time.sleep(3)
         total = call("GET", "/photos/count?kinds=all")["total"]
         print(total, "in the library", flush=True)
-    if len(call("GET", "/albums")["items"]) < 2:
+    # enough albums, pins and boards to fill any list (topped up when a run was cut short)
+    have = call("GET", "/albums")["items"]
+    if len(have) < 100:
         ids = [i["id"] for i in call("GET", "/photos?kinds=all&limit=500")["items"]]
-        for a in range(120):
-            al = call("POST", "/albums", {"name": f"{random.choice(['Portraits', 'Trip', 'Best of', 'Prints', 'Family'])} {a + 2}"})
+        for a in range(len(have), 120):
+            al = call("POST", "/albums", {"name": f"{random.choice(['Portraits', 'Trip', 'Best of', 'Prints', 'Family', 'Market', '25_Dec26_Party'])} {a + 2}"})
             call("POST", f"/albums/{al['id']}/members", {"photo_ids": random.sample(ids, min(len(ids), 5 + a * 3))})
+            if a % 40 == 39:
+                call("PATCH", f"/albums/{al['id']}", {"pinned": True})
+        for b in ("Zine", "Website", "Marrakesh wall", "Print sale"):
+            call("POST", "/boards", {"name": b})
     print("ready", flush=True)
     e.wait()
 except KeyboardInterrupt:

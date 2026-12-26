@@ -17,6 +17,8 @@ use std::sync::Arc;
 const RECENT: usize = 6;
 /// Remembered ones (some may be deleted since).
 const REMEMBER: usize = 12;
+/// Rows of the sidebar's Recent Albums.
+pub const SIDE: usize = 8;
 const ROW_H: f32 = 46.;
 const HEAD_H: f32 = 26.;
 const LIST_H: f32 = 368.;
@@ -54,6 +56,23 @@ impl Row {
     }
 }
 
+/// The sidebar's list `rows` after album `id` was used: unchanged if it is there; else it comes
+/// first and the one not used for longest goes (`used`: newest first).
+fn with_newcomer(mut rows: Vec<i64>, used: &[i64], id: i64) -> Vec<i64> {
+    if rows.contains(&id) {
+        return rows;
+    }
+    if rows.len() >= SIDE {
+        let age = |r: &i64| used.iter().position(|u| u == r).unwrap_or(usize::MAX);
+        // of those never used, the last row
+        if let Some(i) = (0..rows.len()).max_by_key(|&i| (age(&rows[i]), i)) {
+            rows.remove(i);
+        }
+    }
+    rows.insert(0, id);
+    rows
+}
+
 /// The picker's rows for what is typed: Recent and all by name; or the matches, names starting
 /// with it first, and a new album unless one is called exactly that.
 fn rows(albums: &[(i64, String)], recent: &[i64], typed: &str) -> Vec<Row> {
@@ -85,6 +104,13 @@ fn rows(albums: &[(i64, String)], recent: &[i64], typed: &str) -> Vec<Row> {
 impl Photos {
     /// The albums photos were last added to, then those with the newest key photos.
     pub fn recent_albums(&self) -> Vec<i64> {
+        let mut out = self.albums_by_use();
+        out.truncate(RECENT);
+        out
+    }
+
+    /// Every album: those photos were last added to first, then by the date of the key photo.
+    pub fn albums_by_use(&self) -> Vec<i64> {
         let mut out: Vec<i64> = self.org.recent.iter().copied().filter(|id| self.album(*id).is_some()).collect();
         let mut rest: Vec<(String, i64)> = self
             .org
@@ -95,7 +121,6 @@ impl Photos {
             .collect();
         rest.sort_by(|a, b| b.cmp(a));
         out.extend(rest.into_iter().map(|r| r.1));
-        out.truncate(RECENT);
         out
     }
 
@@ -103,6 +128,29 @@ impl Photos {
         self.org.recent.retain(|x| *x != id);
         self.org.recent.insert(0, id);
         self.org.recent.truncate(REMEMBER);
+        self.use_album(id);
+    }
+
+    /// The sidebar's Recent Albums: those used last, filled up with the ones holding the
+    /// newest photos. Pinned ones have their own section.
+    pub fn side_albums(&self) -> Vec<i64> {
+        let loose = |id: &i64| self.album(*id).is_some_and(|a| !a.pinned);
+        let mut out: Vec<i64> = self.org.side.iter().copied().filter(loose).take(SIDE).collect();
+        if out.len() < SIDE {
+            let more: Vec<i64> = self.albums_by_use().into_iter().filter(|id| loose(id) && !out.contains(id)).take(SIDE - out.len()).collect();
+            out.extend(more);
+        }
+        out
+    }
+
+    /// An album was opened or added to.
+    pub fn use_album(&mut self, id: i64) {
+        self.org.used.retain(|x| *x != id);
+        self.org.used.insert(0, id);
+        self.org.used.truncate(REMEMBER);
+        if self.album(id).is_some_and(|a| !a.pinned) {
+            self.org.side = with_newcomer(self.side_albums(), &self.org.used, id);
+        }
         self.remember();
     }
 
@@ -141,7 +189,10 @@ impl Photos {
     }
 
     pub fn open_picker(&mut self, cx: &mut Context<Self>) {
-        let ids = self.selected_ids();
+        self.open_picker_for(self.selected_ids(), cx)
+    }
+
+    pub fn open_picker_for(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
         if ids.is_empty() {
             return;
         }
@@ -367,6 +418,15 @@ mod tests {
         let r = rows(&many, &[4], " ");
         assert_eq!(r[..3], [Row::Head("Recent"), Row::Album(4), Row::Head("All Albums")]);
         assert_eq!(r.len(), 12);
+    }
+
+    #[test]
+    fn recent_rows_stay_put() {
+        let rows: Vec<i64> = (1..=8).collect();
+        assert_eq!(with_newcomer(rows.clone(), &[5, 3], 5), rows);
+        assert_eq!(with_newcomer(rows.clone(), &[9, 8, 1], 9), [9, 1, 2, 3, 4, 5, 6, 8]);
+        assert_eq!(with_newcomer(rows, &[9, 1, 2, 3, 4, 5, 6, 7, 8], 9), [9, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(with_newcomer(vec![1], &[], 2), [2, 1]);
     }
 
     #[test]

@@ -543,6 +543,7 @@ impl Photos {
         };
         let (icon, title, hint) = match self.scope {
             Scope::Favorites => ("emblem-favorite", "No Favourites", "Press . on a photo to make it a favourite."),
+            Scope::ToSort => ("view-list", "All Sorted", "Every photo has a rating or was rejected."),
             Scope::Deleted => ("user-trash", "No Recently Deleted Items", "Deleted photos stay here for 30 days, then go to the system trash."),
             Scope::Hidden => ("view-conceal", "No Hidden Items", "Hide a photo with Ctrl+L: it leaves the library but stays in its albums."),
             Scope::Rejected => ("window-close", "No Rejected Photos", "Press X while culling to reject a photo."),
@@ -654,11 +655,18 @@ impl Render for Photos {
         let sheet = {
             let _s = crate::perf::span("sheets");
             self.picker_covers(window.scale_factor(), cx);
+            self.goto_covers(window.scale_factor(), cx);
             self.card_pictures(window, cx);
             self.sheet_el(window, cx)
         };
         if let Some(f) = self.org.focus_next.take() {
             window.focus(&f, cx);
+        }
+        if let Some(text) = self.org.search_next.take() {
+            cx.defer_in(window, move |t, window, cx| t.search_for(&text, window, cx));
+        }
+        if let Some(a) = self.org.run_next.take() {
+            cx.defer_in(window, |_, window, cx| window.dispatch_action(a, cx));
         }
         self.thumbs.end_frame();
         for old in self.thumbs.evict() {
@@ -689,6 +697,7 @@ impl Render for Photos {
             .on_action(cx.listener(Self::on_toggle_board))
             .on_action(cx.listener(Self::on_new_board))
             .on_action(cx.listener(Self::on_show_albums))
+            .on_action(cx.listener(Self::on_go_to))
             .on_action(cx.listener(Self::on_albums_by_name))
             .on_action(cx.listener(Self::on_albums_by_recent))
             .on_action(cx.listener(Self::on_albums_by_size))

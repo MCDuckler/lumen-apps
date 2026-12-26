@@ -12,6 +12,7 @@ mod stock_compare;
 mod perf;
 mod picker;
 mod frames;
+mod goto;
 mod select;
 mod api;
 mod card;
@@ -56,7 +57,7 @@ actions!(
         ExportPhotos, CopyPhotos, SetWallpaper, OpenDefault, PublishAlbum, CopyGalleryLink, AirDropGalleryLink, OpenGallery, SyncGallery, GalleryOptions,
         GalleryQr, Unpublish, Search, Keywords, ToggleRatings, ToggleSidebar, ShowShortcuts, GoBack, GoForward,
         ArrangeSquare, ArrangeJustified, SourceAll, SourceCamera, SourcePictures, CompareEdit, SplitEdit, CropMode, LooksMode, ConvertLutsToFilm, UndoFilmConversion, AdjustDates, ToggleStacks, CycleFrame, ShowActivity, ComparePhotos, ShowSimilar, KeepOnlyInBurst,
-        OpenSettings, ImportCard, DenoisePhotos, MakeSlideshow, PresetApply, PresetUpdate, PresetApplyLinked, PresetRename, PresetDelete, ToggleBoard, NewBoard, ShowAlbums, AlbumsByName, AlbumsByRecent, AlbumsBySize
+        OpenSettings, ImportCard, DenoisePhotos, MakeSlideshow, PresetApply, PresetUpdate, PresetApplyLinked, PresetRename, PresetDelete, ToggleBoard, NewBoard, ShowAlbums, GoTo, AlbumsByName, AlbumsByRecent, AlbumsBySize
     ]
 );
 
@@ -217,6 +218,8 @@ pub struct Photos {
     pub keys_sub: Option<gpui::Subscription>,
     sidebar_on: bool,
     pub folded: Vec<String>,
+    /// Sidebar rows folded open (Boards, Folders, …).
+    pub opened: Vec<String>,
     pub counts: sidebar::Counts,
     pub folder_tree: sidebar::FolderTree,
     /// Folders unfolded in the sidebar (`folder_key`s).
@@ -316,6 +319,7 @@ impl Photos {
             keys_sub: None,
             sidebar_on: saved.sidebar,
             folded: saved.folded.clone(),
+            opened: saved.opened.clone(),
             counts: Default::default(),
             folder_tree: Default::default(),
             open_dirs: HashSet::new(),
@@ -326,6 +330,8 @@ impl Photos {
             albums: albums::Overview { sort: saved.albums_sort, card: saved.albums_card, ..Default::default() },
         };
         p.org.recent = saved.recent_albums.clone();
+        p.org.used = saved.used_albums.clone();
+        p.org.side = saved.used_albums.clone();
         // Messages from the workers and the event stream, applied on the UI thread.
         cx.spawn(async move |this, cx| {
             use futures::StreamExt;
@@ -541,11 +547,13 @@ impl Photos {
             frame: self.frame,
             sidebar: self.sidebar_on,
             folded: self.folded.clone(),
+            opened: self.opened.clone(),
             sort: self.sort,
             stacks: self.stack_bursts,
             albums_sort: self.albums.sort,
             albums_card: self.albums.card,
             recent_albums: self.org.recent.clone(),
+            used_albums: self.org.used.clone(),
             import_format: self.import_as.0,
             import_tile: self.import_as.1,
         }
@@ -987,6 +995,9 @@ impl Photos {
             self.close_search(cx);
         }
         self.org.menu_album = None;
+        if let Scope::Album(id) = s {
+            self.use_album(id);
+        }
         self.scope = s;
         self.viewer = None;
         self.sel_before_viewer = None;
@@ -1175,9 +1186,10 @@ impl Photos {
     pub fn rate(&mut self, r: i32, cx: &mut Context<Self>) {
         let culling = self.viewer.as_ref().is_some_and(|v| v.cull);
         self.rate_only(r, cx);
-        // Culling moves on, unless the photo leaves the view (a reject outside Rejected): the
-        // next one then takes its place by itself.
-        if culling && !(r < 0 && self.scope != Scope::Rejected) {
+        // Culling moves on, unless the photo leaves the view (a reject outside Rejected, any
+        // rating where only unrated ones show): the next one then takes its place by itself.
+        let leaves = (r < 0 && self.scope != Scope::Rejected) || (r != 0 && (self.scope == Scope::ToSort || self.filter.unrated));
+        if culling && !leaves {
             self.cull_advance(cx);
         }
     }

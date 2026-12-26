@@ -418,6 +418,7 @@ impl Photos {
                 t.boards.loading_list = false;
                 if let Ok(list) = res {
                     t.boards.list = list;
+                    t.refresh_goto(cx);
                     cx.notify();
                 }
             });
