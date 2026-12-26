@@ -1,0 +1,107 @@
+[
+ {
+  "recipe": {},
+  "hash": "6893d94515f12710c0a2b909f89261594b1688f434ae0c80651cd1614f24479b"
+ },
+ {
+  "recipe": {
+   "exposure": 0.3,
+   "contrast": -0.12
+  },
+  "hash": "1fcf1d4dcd139e67dbb3cceee8f9c5ed098b60ed32f4d3c64a6c38f9699834e8"
+ },
+ {
+  "recipe": {
+   "lut": {
+    "name": "Color/Fuji/Fuji Superia 200.png",
+    "amount": 0.65
+   },
+   "crop": {
+    "x": 0.1,
+    "y": 0.05,
+    "w": 0.8,
+    "h": 0.7
+   }
+  },
+  "hash": "4c7958f0b52c4c274b756f64a90900bacec97af7dc30a17bbfef02854a2a712f"
+ },
+ {
+  "recipe": {
+   "film": {
+    "stock": "kodak_portra_160",
+    "print_ev": 0.15
+   },
+   "exposure": 0
+  },
+  "hash": "8ba8c82d9206e66659f505c9b1ff10fa3a27d6a943f3d93166ce6c364f69d93a"
+ },
+ {
+  "recipe": {
+   "brightness": 0.2,
+   "straighten": -1.35,
+   "rotation": 90,
+   "export": {
+    "quality": 90,
+    "long_edge": 2048
+   }
+  },
+  "hash": "5dbfdb0e16b9bbdd6d5b99f364b3fddabb28ec97c629c3d22d5e1662743cb0ab"
+ },
+ {
+  "recipe": {
+   "date_stamp": true,
+   "date_stamp_text": "Gr\u00fc\u00dfe \u2600 \"x\"",
+   "split_shadow_sat": 1e-05,
+   "wb_temp": 6100
+  },
+  "hash": "41643800f70a7fa5b2d5810695b2b91fc53c51b16727245c3069a18cce40756a"
+ },
+ {
+  "recipe": {
+   "hsl": [
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1
+   ],
+   "bw_mixer": [
+    0,
+    1,
+    -1,
+    0,
+    0,
+    0,
+    0,
+    0.25
+   ],
+   "tone_curve": [
+    0,
+    0.2,
+    0.5,
+    0.8,
+    1
+   ]
+  },
+  "hash": "24862a1e5317e925fc67293126d88a2012ce5005a7718336ae3dedff08e63181"
+ }
+]

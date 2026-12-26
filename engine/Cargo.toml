@@ -1,0 +1,48 @@
+[package]
+name = "photoshopper-engine"
+version = "1.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Photoshopper3000's library engine: catalog, RAW decoding, thumbnails, edits, sync; HTTP on loopback"
+
+[[bin]]
+name = "photoshopper-engine"
+path = "src/main.rs"
+
+[dependencies]
+p3k-render = { path = "../render" }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query", "json"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "signal", "sync", "time", "macros"] }
+tokio-stream = "0.1"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs"] }
+rusqlite = { version = "0.37", features = ["bundled", "window"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.10"
+sha1 = "0.10"
+hmac = "0.12"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+qrcode = { version = "0.15.0", default-features = false }
+mdns-sd = "0.13"
+base64 = "0.22"
+rayon = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+regex = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "tiff", "gif", "bmp"] }
+jpeg-encoder = "0.6"
+webp = { version = "0.3", default-features = false }
+png = "0.18"
+kamadak-exif = "0.6"
+notify = "8"
+walkdir = "2"
+libc = "0.2"
+dirs = "6"
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "half", "download-binaries", "tls-rustls", "api-17"] }
+half = "2"
+ab_glyph = "0.2"
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+
+[build-dependencies]
+cc = "1"
+pkg-config = "0.3"
